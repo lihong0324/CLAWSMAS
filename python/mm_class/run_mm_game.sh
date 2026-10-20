@@ -8,17 +8,17 @@
 #
 # 可用環境變數覆寫：
 #   ISAAC_SIM_DIR   Isaac Sim 安裝目錄（預設 ~/isaacsim6.0.1）
-#   MM_PYTHON       手勢端的 python（預設 conda 環境 mm_class 的 python）
+#   MM_PYTHON       手勢端的 python（預設 conda 環境 mm_game 的 python）
 #   MM_ARGS         額外傳給 gesture_controller.py 的參數，例如 "--stick-mode anchor"
 set -euo pipefail
 
 SRC="${1:-192.168.50.251:4747}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ISAAC_SIM_DIR="${ISAAC_SIM_DIR:-$HOME/isaacsim6.0.1}"
-MM_PYTHON="${MM_PYTHON:-$HOME/miniconda3/envs/mm_class/bin/python}"
+MM_PYTHON="${MM_PYTHON:-$HOME/miniconda3/envs/mm_game/bin/python}"
 
 if [[ ! -x "$MM_PYTHON" ]]; then
-    echo "找不到手勢端 python: $MM_PYTHON（先照 README 建立 conda 環境 mm_class，或設定 MM_PYTHON）" >&2
+    echo "找不到手勢端 python: $MM_PYTHON（先照 README 建立 conda 環境 mm_game，或設定 MM_PYTHON）" >&2
     exit 1
 fi
 

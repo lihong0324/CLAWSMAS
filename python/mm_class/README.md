@@ -29,7 +29,7 @@
 ## 系統架構
 
 ```
- 手機 DroidCam ──Wi-Fi MJPEG / v4l2──▶ gesture_controller.py（conda 環境 mm_class）
+ 手機 DroidCam ──Wi-Fi MJPEG / v4l2──▶ gesture_controller.py（conda 環境 mm_game）
                                         │ camera_source.py   背景執行緒抓最新一幀（不累積延遲）
                                         │ hand_tracker.py    MediaPipe Hand Landmarker（21 點 × 2 手）
                                         │ gesture_logic.py   左右手分配、手形判斷（張開 / 握拳 / 食指）、
@@ -55,7 +55,7 @@
 
 | 檔案 | 執行位置 | 說明 |
 |---|---|---|
-| `gesture_controller.py` | conda `mm_class` | 主程式：相機 → 手勢 → HUD → UDP |
+| `gesture_controller.py` | conda `mm_game` | 主程式：相機 → 手勢 → HUD → UDP |
 | `gesture_logic.py` | 同上 | 純 numpy 手勢邏輯（有單元測試） |
 | `hand_tracker.py` | 同上 | MediaPipe 包裝，第一次執行自動下載模型到 `models/` |
 | `camera_source.py` | 同上 | DroidCam / webcam / 串流網址 |
@@ -68,25 +68,7 @@
 
 ## 安裝
 
-### 1. 手勢端 Python 環境（只需做一次）
-
-```bash
-conda create -n mm_class python=3.11 -y
-conda activate mm_class
-pip install -r python/mm_class/requirements.txt
-```
-
-### 2. DroidCam（二選一）
-
-- **Wi-Fi 直連（推薦，不需要電腦端驅動）**：手機開 DroidCam App，電腦與手機在同一個網路，
-  用 App 畫面上顯示的 Wi-Fi IP 當 `--source`，例如 `--source 192.168.1.23`
-  （程式會讀 `http://192.168.1.23:4747/video`）。DroidCam 同時只能給一個客戶端，
-  電腦上的 `droidcam` 視窗要先關掉。
-- **虛擬攝影機**：開電腦上的 `droidcam` 客戶端連上手機，`ls /dev/video*` 找到裝置後用
-  `--source /dev/videoN`。如果沒有 `/dev/video*`，代表 `v4l2loopback-dc` 模組沒載入：
-  `sudo modprobe v4l2loopback-dc`。
-
-手機建議橫放、固定在螢幕上方，畫面要拍得到雙手舉到胸前的範圍；光線充足、背景不要太雜。
+見[最外層 README 的「安裝」](../../README.md#安裝)（Isaac Sim、conda 環境 `mm_game`、DroidCam）。
 
 ## 執行
 
@@ -108,7 +90,7 @@ pip install -r python/mm_class/requirements.txt
      `python/mm_class/mm_isaac_arm_control.py`
 2. 手勢端：
    ```bash
-   conda activate mm_class
+   conda activate mm_game
    cd python/mm_class
    python gesture_controller.py --source 192.168.1.23
    ```
@@ -168,7 +150,7 @@ Isaac 端在 headless 下實測過（UDP 送搖桿指令）：各方向追蹤誤
 - **「DroidCam 正被其他程式使用」**：電腦上的 `droidcam` 客戶端還開著（`pkill droidcam`），或瀏覽器還開著串流頁面。
 - **Isaac 面板的中文變成 ???**：用 `isaac-sim.sh` 開時中文正常，是因為 Preferences > Language 選了繁體中文
   （裝了 `omni.kit.language.traditional_chinese`）；`python.sh` 啟動用的是另一套 app 設定，沒有這個擴充。
-  `launch_mm_game.py` / `launch_mm_yolo.py` 已經用 `python/isaac_cjk_font.py` 在啟動參數帶入同一組字型；如果還是 ???，先用 `isaac-sim.sh` 開一次並在
+  `launch_mm_game.py` / `launch_mm_gripper.py` 已經用 `python/isaac_cjk_font.py` 在啟動參數帶入同一組字型；如果還是 ???，先用 `isaac-sim.sh` 開一次並在
   Preferences > Language 選繁體中文，讓擴充裝到 `~/.local/share/ov/data/exts/v2/`。
 - **左右相反**：預設把相機畫面左右鏡像（像照鏡子）；相機在使用者背後時加 `--no-mirror`。
 - **往前 / 往上推一點就不動了**：已經到可達極限（HUD 下方出現「到達邊界」）。夾爪朝下時 FR3 從原位

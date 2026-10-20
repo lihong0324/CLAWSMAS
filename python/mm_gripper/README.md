@@ -1,4 +1,4 @@
-# mm_yolo — 手勢遙控 FR3 + 三指夾爪（位置對應 + 深度 + 手指控制夾爪）
+# mm_gripper — 手勢遙控 FR3 + 三指夾爪（位置對應 + 深度 + 手指控制夾爪）
 
 [mm_class](../mm_class/README.md) 的進化版：用手機（DroidCam）拍雙手，在 Isaac Sim 的 `mm_demo.usd` 裡
 **手怎麼移、手臂就怎麼移（前後左右上下，含深度）**，**手指怎麼彎、三指夾爪就怎麼彎**，
@@ -12,7 +12,7 @@
 | 右手 | 中指彎曲 | **A 爪**彎曲（畫面上右邊那一爪） |
 | 左手 | ✊ 握拳 | （只有 `--two-hand` 雙手模式）離合：握著的時候右手才帶動手臂 |
 | 左手 | ☝ 只伸食指 | 視角：左右 = 環繞、上下 = 放大縮小 |
-| 雙手 | 🖐 張開舉高 1.5 秒 | 手臂回原位 |
+| 雙手 | 🖐 張開舉高 1.5 秒 | 手臂回原位、視角重設（蓄力時手臂停住） |
 
 - **手臂控制方式**（專業模式的「手臂控制方式」或 `--arm-mode rate/position` 切換，切換時從手現在的位置重新起算）：
   - **搖桿 `rate`（預設）**：手回到圓圈那一刻的位置是起點（畫面上會畫一個小圈 = 停止區、大圈 = 推到底）。
@@ -39,14 +39,14 @@
 - **前 = 手往鏡頭推 = 手臂往畫面裡走**（「畫面」指 Isaac 的遊戲相機），左右上下也跟畫面一致，
   左手轉視角時方向跟著轉（同 mm_class）。習慣相反用 `--depth-invert`。
 - **夾爪方向跟手一樣**：啟動時會轉第七軸（`fr3_joint7`，約 -102°），讓 C 爪在遊戲畫面的**左前方**
-  （`mm_yolo_setup.py` 的 `MY_C_JAW_VIEW_DEG = 60`：0 = 正對鏡頭、90 = 正左、180 = 最遠；`None` = 不轉）。
+  （`mm_gripper_setup.py` 的 `MY_C_JAW_VIEW_DEG = 60`：0 = 正對鏡頭、90 = 正左、180 = 最遠；`None` = 不轉）。
   這樣從畫面看過去，C 爪（拇指）在左下、B 爪（食指）在中間最遠、A 爪（中指）在右邊，跟相機畫面裡的右手一樣。
   食指控制 B 爪、中指控制 A 爪是因為三爪從上面看是 C → B → A 順時針，手也是拇指 → 食指 → 中指順時針；
-  想換回來把 `mm_yolo_isaac_control.py` 的 `MY_JAW_JOINTS` 裡 `"A"` / `"B"` 的值對調。
+  想換回來把 `mm_gripper_isaac_control.py` 的 `MY_JAW_JOINTS` 裡 `"A"` / `"B"` 的值對調。
   第七軸限位是 ±172.8°，手臂移到畫面最左邊時會用到 -167°；角度設得更靠近鏡頭（例如 30）的話，
   綠色目標區那一帶第七軸會頂到限位。長條會跟著轉成跟 C 爪垂直的方向。
 - **三爪佈局固定在 120° 對稱**（A_1 = -30°、B_1 = +30°），食指中指張開或併攏都不影響；
-  要改成 A/B 兩指平行對 C，把 `mm_yolo_isaac_control.py` 的 `MY_SPREAD_FIXED` 改成 ±90°。
+  要改成 A/B 兩指平行對 C，把 `mm_gripper_isaac_control.py` 的 `MY_SPREAD_FIXED` 改成 ±90°。
 - **手指對應夾爪**（`--grip-mode fingers` 時；預設的簡單模式是握拳 / 張開三爪一起）：C 爪 = 大拇指，跟人手一樣是「拇指對兩指」；B 爪 = 食指、A 爪 = 中指。
   每根手指分兩段：根部彎曲（MCP）→ 該爪的 `_2` 關節；中段 + 末段彎曲（PIP + DIP）→ 該爪的 `_3` 關節。
   夾爪的 `_2` 從 -45°（開）到 15°（閉），`_3` 在「跟著根部保持指腹平行」的基準上最多再往內勾 35°
@@ -97,7 +97,7 @@
 ## 系統架構
 
 ```
- 手機 DroidCam ──Wi-Fi MJPEG / v4l2──▶ gesture_controller.py（conda 環境 mm_yolo）
+ 手機 DroidCam ──Wi-Fi MJPEG / v4l2──▶ gesture_controller.py（conda 環境 mm_game）
                                         │ camera_source.py   背景執行緒抓最新一幀
                                         │ hand_tracker.py    MediaPipe / YOLO26 -> 21 點（同一種 Hand 格式）
                                         │ hand_geometry.py   手掌大小 -> 深度 -> 相機座標 (m)、手指彎曲特徵
@@ -106,7 +106,7 @@
                                         ▼
        UDP 50566  {"clutch","clutch_id","hand":[右,上,前],"grip":{A,B,C:[根部,末節]},...}  30 Hz
                                         ▼
- Isaac Sim（mm_demo.usd）── mm_yolo_setup.py ── mm_yolo_isaac_control.py
+ Isaac Sim（mm_demo.usd）── mm_gripper_setup.py ── mm_gripper_isaac_control.py
                                         │ 桌子 / 物體 / 目標區 / 夾爪碰撞與摩擦（session layer，不改場景檔）
                                         │ 位置跟隨：同一次離合內對 hand 做差分 -> 世界座標 -> 平滑 + 速度上限
                                         │           -> 工作空間 / 可達範圍（撞牆停住）-> DLS IK（同 mm_class）
@@ -122,7 +122,7 @@
 
 | 檔案 | 執行位置 | 說明 |
 |---|---|---|
-| `gesture_controller.py` | conda `mm_yolo` | 主程式：相機 → 手勢 → HUD → UDP |
+| `gesture_controller.py` | conda `mm_game` | 主程式：相機 → 手勢 → HUD → UDP |
 | `hand_geometry.py` | 同上 | 純 numpy：深度、手指彎曲特徵、假手（測試用） |
 | `gesture_logic.py` | 同上 | 純 numpy：手勢邏輯、校正（有單元測試） |
 | `hand_tracker.py` | 同上 | MediaPipe / YOLO26 兩種後端 |
@@ -133,25 +133,16 @@
 | `train_yolo_hand.py` | 同上 | 訓練 YOLO26 手部 21 點模型 |
 | `compare_backends.py` | 同上 | 用同一段錄影比較 MediaPipe / YOLO26 / 結合（離線） |
 | `camera_check.py` | 同上 | 相機檢查：找出畫面卡頓是手機 / Wi-Fi / 讀取方式 / 電腦哪一段造成的 |
-| `mm_yolo_setup.py` | Isaac Sim | 初始化：手臂 + 桌子 / 物體 / 夾爪物理（取代 mm_setup.py） |
-| `mm_yolo_isaac_control.py` | Isaac Sim | 接指令 + IK + 夾爪 + 視角 + 遊戲 |
-| `launch_mm_yolo.py` | Isaac `python.sh` | 開 `mm_demo.usd` → 上面兩個腳本 |
-| `run_mm_yolo.sh` | 終端機 | 兩邊一起啟動 |
+| `mm_gripper_setup.py` | Isaac Sim | 初始化：手臂 + 桌子 / 物體 / 夾爪物理（取代 mm_setup.py） |
+| `mm_gripper_isaac_control.py` | Isaac Sim | 接指令 + IK + 夾爪 + 視角 + 遊戲 |
+| `launch_mm_gripper.py` | Isaac `python.sh` | 開 `mm_demo.usd` → 上面兩個腳本 |
+| `run_mm_gripper.sh` | 終端機 | 兩邊一起啟動 |
 
 ## 安裝
 
-```bash
-conda create -n mm_yolo python=3.11 -y
-conda activate mm_yolo
-pip install -r python/mm_yolo/requirements.txt
-# ultralytics 會另外裝 opencv-python，跟 mediapipe 的 opencv-contrib-python 互相覆蓋 cv2，最後重裝一次 contrib：
-pip install --force-reinstall --no-deps "opencv-contrib-python==$(pip show opencv-python | sed -n 's/^Version: //p')"
-```
+見[最外層 README 的「安裝」](../../README.md#安裝)（Isaac Sim、conda 環境 `mm_game`、相機）。
 
-（已經有 mm_class 環境的話也可以 `conda create -n mm_yolo --clone mm_class -y` 再 `pip install ultralytics`。）
-DroidCam 設定同 [mm_class](../mm_class/README.md#2-droidcam二選一)。
-
-### YOLO26 後端（選用）：訓練步驟
+## YOLO26 後端（選用）：訓練步驟
 
 YOLO26 沒有現成的手部模型。**已經訓練好的權重 `models/yolo26n-hand.pt` 有放進 git**，clone 下來就能用
 `--backend yolo` / `--backend fusion`，不用自己訓練；下面的步驟是要重新訓練或改模型時才需要。
@@ -162,8 +153,8 @@ YOLO26 沒有現成的手部模型。**已經訓練好的權重 `models/yolo26n-
 
 1. **準備**（只做一次）：
    ```bash
-   conda activate mm_yolo
-   cd python/mm_yolo
+   conda activate mm_game
+   cd python/mm_gripper
    nvidia-smi                    # 確認 GPU 空著：訓練時不要同時開 Isaac Sim，兩個會搶 GPU
    ```
 2. **先跑一次小測試**（約 5 分鐘）：用 10% 資料跑 3 輪，確認下載、訓練、存檔整個流程都正常。
@@ -195,7 +186,7 @@ YOLO26 沒有現成的手部模型。**已經訓練好的權重 `models/yolo26n-
 8. **使用**：
    ```bash
    python gesture_controller.py --backend yolo --source <手機 IP>
-   MM_ARGS="--backend yolo" ./python/mm_yolo/run_mm_yolo.sh <手機 IP>     # 或一鍵啟動
+   MM_ARGS="--backend yolo" ./python/mm_gripper/run_mm_gripper.sh <手機 IP>     # 或一鍵啟動
    ```
    第一次用 YOLO 要**再按一次 `K` 校正**（YOLO 是 2D，特徵跟 MediaPipe 不同，校正值分開存）。
    畫面左上會顯示「YOLO26 x ms」，跟 MediaPipe 比較看看哪個比較穩。
@@ -206,13 +197,13 @@ YOLO26 沒有現成的手部模型。**已經訓練好的權重 `models/yolo26n-
 ## 執行
 
 ```bash
-./python/mm_yolo/run_mm_yolo.sh                              # MediaPipe；有 USB 網路攝影機就用它，沒有就用預設 DroidCam
-./python/mm_yolo/run_mm_yolo.sh usb                          # 指定 USB 網路攝影機（Logitech C922 等）
-./python/mm_yolo/run_mm_yolo.sh 192.168.1.23                 # 其他手機
-MM_ARGS="--backend yolo" ./python/mm_yolo/run_mm_yolo.sh     # YOLO26
-MM_ARGS="--backend fusion" ./python/mm_yolo/run_mm_yolo.sh   # YOLO26 + MediaPipe 結合
-./python/mm_yolo/run_mm_yolo.sh mouse                        # 沒有相機：滑鼠模擬
-ISAAC_ARGS="--game-view" ./python/mm_yolo/run_mm_yolo.sh     # Isaac Sim 只顯示遊玩畫面
+./python/mm_gripper/run_mm_gripper.sh                              # MediaPipe；有 USB 網路攝影機就用它，沒有就用預設 DroidCam
+./python/mm_gripper/run_mm_gripper.sh usb                          # 指定 USB 網路攝影機（Logitech C922 等）
+./python/mm_gripper/run_mm_gripper.sh 192.168.1.23                 # 其他手機
+MM_ARGS="--backend yolo" ./python/mm_gripper/run_mm_gripper.sh     # YOLO26
+MM_ARGS="--backend fusion" ./python/mm_gripper/run_mm_gripper.sh   # YOLO26 + MediaPipe 結合
+./python/mm_gripper/run_mm_gripper.sh mouse                        # 沒有相機：滑鼠模擬
+ISAAC_ARGS="--game-view" ./python/mm_gripper/run_mm_gripper.sh     # Isaac Sim 只顯示遊玩畫面
 ```
 
 **相機畫面的兩種模式**（左上角的「遊玩 / 專業」按鈕，或按 `P` 切換；啟動時沿用上次的，也可以用 `--mode play/pro` 指定）：
@@ -229,15 +220,15 @@ ISAAC_ARGS="--game-view" ./python/mm_yolo/run_mm_yolo.sh     # Isaac Sim 只顯�
 
 **Isaac Sim 只看遊玩畫面**：在 Isaac Sim 視窗按 **`F7`** 隱藏 / 顯示所有選單與面板（只剩 Viewport），**`F11`** 全螢幕
 （選單 Window > UI Toggle Visibility / Fullscreen Mode）。想一啟動就這樣，加 `ISAAC_ARGS="--game-view"`
-（分開啟動時是 `launch_mm_yolo.py --game-view`）。面板隱藏後，連線 / 分數 / 夾爪狀態看相機視窗的 HUD 就可以。
+（分開啟動時是 `launch_mm_gripper.py --game-view`）。面板隱藏後，連線 / 分數 / 夾爪狀態看相機視窗的 HUD 就可以。
 
 **啟動時出現「UDP 埠 50566 綁定失敗（Address already in use）」**：上一個 Isaac Sim 還開著（或還在關閉中）。
-關掉舊的視窗、等它完全結束再啟動；找不到視窗就 `pkill -f launch_mm_yolo.py`。
+關掉舊的視窗、等它完全結束再啟動；找不到視窗就 `pkill -f launch_mm_gripper.py`。
 
 分開啟動：
-1. Isaac Sim：`~/isaacsim6.0.1/python.sh python/mm_yolo/launch_mm_yolo.py`（先 `conda deactivate`），
-   或 Script Editor 開 `mm_demo.usd` → 貼上執行 `mm_yolo_setup.py` → 貼上執行 `mm_yolo_isaac_control.py`
-2. 手勢端：`conda activate mm_yolo && cd python/mm_yolo && python gesture_controller.py --source <手機 IP>`
+1. Isaac Sim：`~/isaacsim6.0.1/python.sh python/mm_gripper/launch_mm_gripper.py`（先 `conda deactivate`），
+   或 Script Editor 開 `mm_demo.usd` → 貼上執行 `mm_gripper_setup.py` → 貼上執行 `mm_gripper_isaac_control.py`
+2. 手勢端：`conda activate mm_game && cd python/mm_gripper && python gesture_controller.py --source <手機 IP>`
 
 **第一次用請按 `K` 校正**（約 7 秒）：依畫面指示右手 ① 張開（五指撐開、掌心朝鏡頭）→ ② 握拳（大拇指包住、握緊），
 每個姿勢先準備 1.5 秒再量 2 秒。
@@ -270,7 +261,7 @@ headless 實測（直接下指令、不經過相機；簡單模式的指令 = �
 
 ### 按鍵
 
-`空白` 暫停　`H` 回原位　`C` 重設視角　`R` 重新開始（分數歸零、物體放回）　`O` 張開夾爪　`G` 鎖住 / 解鎖夾爪
+`空白` 暫停　`H` 回原位（視角也重設，右手要放回圓圈再開始）　`C` 重設視角　`R` 重新開始（分數歸零、物體放回）　`O` 張開夾爪　`G` 鎖住 / 解鎖夾爪
 `P` 切換遊玩 / 專業模式　`-` / `=` 手臂倍率 ×0.8 / ×1.25（敏感度）　`K` 校正手　`V` 開始 / 停止錄影　`M` 切換鏡像　`Q` / `Esc` 離開
 
 ### 常用參數
@@ -291,7 +282,7 @@ headless 實測（直接下指令、不經過相機；簡單模式的指令 = �
 | `--assign track/side/label` | 左右手分配：延續追蹤（預設）/ 畫面左右半邊 / 模型標籤 |
 | `--yolo-weights` / `--yolo-conf` / `--yolo-imgsz` | YOLO 權重與推論設定 |
 
-| Isaac 端參數（`mm_yolo_isaac_control.py` 開頭） | 說明 |
+| Isaac 端參數（`mm_gripper_isaac_control.py` 開頭） | 說明 |
 |---|---|
 | `MY_MAX_SPEED` / `MY_FOLLOW_TAU` | 目標點最快速度 0.30 m/s / 追手的平滑時間常數 |
 | `MY_WS_MIN` / `MY_WS_MAX` | 工作空間（最低點 = 桌面 + 5.5 cm） |
@@ -307,7 +298,7 @@ headless 實測（直接下指令、不經過相機；簡單模式的指令 = �
 | `MY_SPREAD_FIXED` | A_1/B_1 固定角度（±30° = 三指對稱；±90° = A/B 平行對 C） |
 | `MY_GOAL_SETTLE_SEC` | 物體在目標區靜止多久算得分 |
 
-桌子、物體、目標區的位置與尺寸在 `mm_yolo_setup.py` 開頭（`MY_TABLE` / `MY_OBJECTS` / `MY_GOAL`）。
+桌子、物體、目標區的位置與尺寸在 `mm_gripper_setup.py` 開頭（`MY_TABLE` / `MY_OBJECTS` / `MY_GOAL`）。
 長條的長軸跟 C 爪的方向垂直（`MY_OBJECTS` 的 `yaw`）：夾爪姿態固定朝下（操作中不會轉手腕），這樣擺時三指都夾在窄邊兩側。
 
 ## 相機解析度 640×480（減少卡頓）
@@ -317,7 +308,7 @@ DroidCam 走 Wi-Fi 時，解析度是在**手機 App** 裡設定（Settings → 
 640×480 的資料量約是 1280×720 的三分之一：Wi-Fi 比較跟得上、解碼也比較快，手部辨識的準確度影響很小
 （MediaPipe 內部本來就把手縮到 224×224 再算）。
 
-跟 Isaac Sim 同時跑會卡時：`run_mm_yolo.sh` 已經用 `nice` 把 Isaac Sim 優先權調低（`ISAAC_NICE`，預設 5），
+跟 Isaac Sim 同時跑會卡時：`run_mm_gripper.sh` 已經用 `nice` 把 Isaac Sim 優先權調低（`ISAAC_NICE`，預設 5），
 CPU 不夠時手勢 / 相機端先拿到；分開啟動的話 Isaac 那邊改成 `nice -n 5 ~/isaacsim6.0.1/python.sh ...`。
 
 ## 相機檢查（畫面卡頓、「x 秒沒有新畫面，放開離合」）
@@ -369,7 +360,7 @@ Wi-Fi 時好時壞時太容易放開，已改成 1.5 秒；卡住期間手臂本
 ## 測試
 
 ```bash
-python -m pytest tests/test_mm_yolo_logic.py -q    # 幾何 / 手勢 / 校正 / 協定（只需要 numpy + pytest）
+python -m pytest tests/test_mm_gripper_logic.py -q    # 幾何 / 手勢 / 校正 / 協定（只需要 numpy + pytest）
 ```
 
 ## 常見問題

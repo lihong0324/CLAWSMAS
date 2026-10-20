@@ -1,5 +1,5 @@
 # ============================================================
-# mm_yolo 通訊協定：手勢端 (gesture_controller.py) <-> Isaac Sim 端 (mm_yolo_isaac_control.py)
+# mm_gripper 通訊協定：手勢端 (gesture_controller.py) <-> Isaac Sim 端 (mm_gripper_isaac_control.py)
 #
 # 傳輸：UDP + JSON（一個封包一則訊息），只用標準函式庫，Isaac Sim 端不需要額外安裝套件。
 #   手勢端用同一個 socket 送指令、收遙測；Isaac 端回覆到「最後一個送指令來的位址」。

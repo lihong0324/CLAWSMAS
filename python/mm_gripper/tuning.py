@@ -2,7 +2,7 @@
 # 專業模式的參數面板：可以調整的參數、目前的值、存檔（純邏輯，不碰相機 / OpenCV，可離線測試）
 #
 #   local  手勢端自己的參數（MapperConfig 的欄位）：調了馬上生效
-#   isaac  Isaac Sim 端的參數（mm_yolo_isaac_control.py 的 MY_TUNABLE）：每個指令封包帶著 params 送過去，
+#   isaac  Isaac Sim 端的參數（mm_gripper_isaac_control.py 的 MY_TUNABLE）：每個指令封包帶著 params 送過去，
 #          目前的值 / 預設值由遙測回報（Isaac 還沒連線時面板顯示「—」）
 #
 # 調過的值和目前的畫面模式存在 calib/tuning.json，下次啟動自動套用。

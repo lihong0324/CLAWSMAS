@@ -1,14 +1,14 @@
 # ============================================================
-# mm_yolo Isaac Sim 端啟動腳本（用 Isaac Sim 的 python.sh 執行，不是貼進 Script Editor）
+# mm_gripper Isaac Sim 端啟動腳本（用 Isaac Sim 的 python.sh 執行，不是貼進 Script Editor）
 #
-#   ~/isaacsim6.0.1/python.sh python/mm_yolo/launch_mm_yolo.py
-#   ~/isaacsim6.0.1/python.sh python/mm_yolo/launch_mm_yolo.py --headless     # 不開視窗（測試 / 遠端用）
-#   ~/isaacsim6.0.1/python.sh python/mm_yolo/launch_mm_yolo.py --game-view    # 只顯示遊玩畫面（隱藏選單 / 面板）
+#   ~/isaacsim6.0.1/python.sh python/mm_gripper/launch_mm_gripper.py
+#   ~/isaacsim6.0.1/python.sh python/mm_gripper/launch_mm_gripper.py --headless     # 不開視窗（測試 / 遠端用）
+#   ~/isaacsim6.0.1/python.sh python/mm_gripper/launch_mm_gripper.py --game-view    # 只顯示遊玩畫面（隱藏選單 / 面板）
 #       執行中按 F7 = 隱藏 / 顯示介面、F11 = 全螢幕（Isaac Sim 內建，不加 --game-view 也能用）
 #
-# 開啟 mm_demo.usd -> exec mm_yolo_setup.py -> exec mm_yolo_isaac_control.py（共用同一個 global 空間，
+# 開啟 mm_demo.usd -> exec mm_gripper_setup.py -> exec mm_gripper_isaac_control.py（共用同一個 global 空間，
 # 等同在 Script Editor 依序貼上），然後保持模擬運作。手勢端另外開終端機跑 gesture_controller.py，
-# 或直接用 run_mm_yolo.sh 兩邊一起開。
+# 或直接用 run_mm_gripper.sh 兩邊一起開。
 # ============================================================
 
 import os
@@ -16,7 +16,7 @@ import sys
 
 from isaacsim import SimulationApp
 
-MM_DIR = os.path.dirname(os.path.abspath(__file__))              # python/mm_yolo/
+MM_DIR = os.path.dirname(os.path.abspath(__file__))              # python/mm_gripper/
 PY_DIR = os.path.dirname(MM_DIR)                                 # python/
 sys.path.insert(0, PY_DIR)
 from isaac_cjk_font import chinese_font_args  # noqa: E402  面板中文字型（python.sh 啟動時預設沒有）
@@ -36,8 +36,8 @@ for _arg in sys.argv[1:]:
         USD_FILE_PATH = os.path.abspath(_arg)
 
 SCRIPT_FILES = [
-    os.path.join(MM_DIR, "mm_yolo_setup.py"),     # 桌子 / 物體 / 夾爪物理都在這裡建（session layer）
-    os.path.join(MM_DIR, "mm_yolo_isaac_control.py"),
+    os.path.join(MM_DIR, "mm_gripper_setup.py"),     # 桌子 / 物體 / 夾爪物理都在這裡建（session layer）
+    os.path.join(MM_DIR, "mm_gripper_isaac_control.py"),
 ]
 
 for p in [USD_FILE_PATH] + SCRIPT_FILES:

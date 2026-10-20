@@ -9,7 +9,7 @@
 #   3. 把 best.pt 複製到 models/yolo26n-hand.pt（gesture_controller.py 預設讀這個）
 #   4. （選用）匯出 TensorRT engine，推論更快
 #
-# 用法（conda activate mm_yolo）：
+# 用法（conda activate mm_game）：
 #   python train_yolo_hand.py                          # 預設 100 epochs，RTX 3060 每輪約 5 分鐘（共約 8 小時）
 #   python train_yolo_hand.py --epochs 3 --fraction 0.1   # 先用 10% 資料跑 3 輪，確認整個流程沒問題
 #   python train_yolo_hand.py --model yolo26s-pose.pt     # 大一號的模型（準一點、慢一點）
@@ -30,8 +30,8 @@ try:
     import yaml
     import ultralytics  # noqa: F401
 except ImportError as e:
-    sys.exit(f"缺少套件（{e.name}）：這支腳本要在 conda 環境 mm_yolo 裡執行\n"
-             "  conda activate mm_yolo\n"
+    sys.exit(f"缺少套件（{e.name}）：這支腳本要在 conda 環境 mm_game 裡執行\n"
+             "  conda activate mm_game\n"
              "  python train_yolo_hand.py")
 
 HERE = os.path.dirname(os.path.abspath(__file__))

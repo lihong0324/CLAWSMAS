@@ -3,85 +3,115 @@
 MM 課的手勢遙控遊戲：用相機拍雙手，透過 UDP 控制 Isaac Sim 裡的 FR3 七軸手臂 + 三指夾爪。
 
 原本放在 [Three_jaw_clamp](https://github.com/lihong0324/Three_jaw_clamp) 的 `python/mm_class`、`python/mm_yolo`，
-獨立成這個專案；目錄結構維持一樣，所以腳本裡的相對路徑都不用改。
+獨立成這個專案（`mm_yolo` 在這裡改名為 `mm_gripper`：預設用 MediaPipe，YOLO 只是可選的後端）。
 
 ## 目錄結構
 
 ```
 .
-├── mm_demo.usd                     # 遊戲場景（手臂 + 三指夾爪；桌子 / 物體由 mm_yolo_setup.py 執行時加進 session layer）
+├── mm_demo.usd                     # 遊戲場景（手臂 + 三指夾爪；桌子 / 物體由 mm_gripper_setup.py 執行時加進 session layer）
 ├── v2_frankaFR3_3Fingers.usdz      # 機器人資產包，mm_demo.usd 用相對路徑引用（要跟它放在同一層）
 ├── python/
 │   ├── isaac_cjk_font.py           # python.sh 啟動時讓 omni.ui 面板顯示中文
 │   ├── mm_class/                   # 手勢遙控遊戲：右手搖桿、左手油門控制手臂，吃金幣小遊戲（見其 README）
-│   └── mm_yolo/                    # 手勢遙控夾爪版：手的位置（含深度）-> 手臂、手指彎曲 -> 三指夾爪，
+│   └── mm_gripper/                 # 手勢遙控夾爪版：手的位置（含深度）-> 手臂、手指彎曲 -> 三指夾爪，
 │                                   # MediaPipe / YOLO26 / fusion 後端（見其 README）
 └── tests/                          # 離線測試（不需要相機 / 模型 / Isaac Sim）
 ```
 
-## 需求環境
+## 安裝
 
-- [Isaac Sim](https://developer.nvidia.com/isaac/sim) 6.0.1（預設裝在 `~/isaacsim6.0.1`，可用 `ISAAC_SIM_DIR` 覆寫）
-- 手勢 / 相機端用 conda 環境（`mm_class` 或 `mm_yolo`），套件見各資料夾的 `requirements.txt`
+### 1. Isaac Sim
+
+安裝 [Isaac Sim](https://developer.nvidia.com/isaac/sim) 6.0.1，預設路徑是 `~/isaacsim6.0.1`。
+裝在別的地方的話，啟動前設定 `ISAAC_SIM_DIR`（例如 `export ISAAC_SIM_DIR=/opt/isaacsim`）。
+Isaac Sim 端只用它自己的 Python 和標準函式庫，不需要另外安裝套件。
+
+### 2. 手勢端 Python 環境（只需做一次）
+
+mm_class 和 mm_gripper 共用同一個 conda 環境 `mm_game`。mm_gripper 的套件包含 mm_class 全部的套件，照下面裝好兩邊都能跑：
+
+```bash
+git clone https://github.com/lihong0324/mm-gesture-control.git
+cd mm-gesture-control
+conda create -n mm_game python=3.11 -y
+conda activate mm_game
+pip install -r python/mm_gripper/requirements.txt
+# ultralytics 會另外裝 opencv-python，跟 mediapipe 的 opencv-contrib-python 互相覆蓋 cv2，最後重裝一次 contrib：
+pip install --force-reinstall --no-deps "opencv-contrib-python==$(pip show opencv-python | sed -n 's/^Version: //p')"
+python -m pytest tests -q                          # 全部通過 = 環境正常
+```
+
+- 只玩 mm_class 的話，`pip install -r python/mm_class/requirements.txt` 就夠了（不用 ultralytics，也不用重裝 opencv）。
+- conda 不在 `~/miniconda3` 的話，啟動前設定 `MM_PYTHON` 指向環境裡的 python
+  （例如 `export MM_PYTHON=~/anaconda3/envs/mm_game/bin/python`）。
+- 第一次執行時會自動下載 MediaPipe 手部模型到 `models/`；YOLO26 手部權重 `yolo26n-hand.pt` 已經在 git 裡，
+  不用自己訓練（要重新訓練見 [python/mm_gripper/README.md](python/mm_gripper/README.md#yolo26-後端選用訓練步驟)）。
+- 中文字型：HUD 用 Noto Sans CJK，沒有的話 `sudo apt install fonts-noto-cjk`（沒裝也能跑，字會變成英文 / 問號）。
+
+### 3. 相機（擇一）
+
+- **USB 網路攝影機**（Logitech C922 等）：插上就好。mm_gripper 預設會先找 USB 攝影機，也可以用 `usb` 指定。
+- **手機 DroidCam，Wi-Fi 直連**（推薦，不需要電腦端驅動）：手機開 DroidCam App，電腦與手機在同一個網路，
+  用 App 畫面上顯示的 Wi-Fi IP 當相機來源，例如 `192.168.1.23`（程式會讀 `http://192.168.1.23:4747/video`）。
+  DroidCam 同時只能給一個客戶端，電腦上的 `droidcam` 視窗要先關掉。
+- **手機 DroidCam，虛擬攝影機**：開電腦上的 `droidcam` 客戶端連上手機，`ls /dev/video*` 找到裝置後用
+  `/dev/videoN`。沒有 `/dev/video*` 代表 `v4l2loopback-dc` 模組沒載入：`sudo modprobe v4l2loopback-dc`。
+- **沒有相機**：用 `mouse` 以滑鼠模擬雙手，可以先確認 Isaac Sim 端與 UDP 連線。
+
+相機建議固定在螢幕上方，畫面要拍得到雙手舉到胸前的範圍；光線充足、背景不要太雜。
+預設的手機 IP 寫在各資料夾 `camera_source.py` 的 `DEFAULT_SOURCE`，手機 IP 變了改那裡，或啟動時直接帶 IP。
 
 ## 快速開始
 
 ### 手勢遙控互動遊戲 (mm_class)
 
 用 DroidCam 拍雙手控制 `mm_demo.usd` 裡的手臂：右手 = 搖桿（前後左右）、左手 = 油門（上下），
-相機畫面上有操控圖示與吃金幣小遊戲。安裝與執行方式見 [python/mm_class/README.md](python/mm_class/README.md)：
+相機畫面上有操控圖示與吃金幣小遊戲。操作方式見 [python/mm_class/README.md](python/mm_class/README.md)：
 
 ```bash
 ./python/mm_class/run_mm_game.sh <手機 IP 或 /dev/videoN 或 mouse>
 ```
 
-### 手勢遙控夾爪版 (mm_yolo)
+### 手勢遙控夾爪版 (mm_gripper)
 
 右手在空間中怎麼移，手臂就怎麼移（左右 / 上下 / 前後，前後用手掌在畫面上的大小推算深度）；
 大拇指 / 食指 / 中指彎曲 = 三指夾爪的 C / A / B 爪跟著彎（三指固定 120° 對稱）；
 左手握拳 = 離合、比食指 = 轉視角。桌上有方塊 / 圓柱 / 長條，夾起來放進目標區得分。
-手部關鍵點可以用 MediaPipe（預設）或自己訓練的 YOLO26-pose。見 [python/mm_yolo/README.md](python/mm_yolo/README.md)：
+手部關鍵點可以用 MediaPipe（預設）或自己訓練的 YOLO26-pose。見 [python/mm_gripper/README.md](python/mm_gripper/README.md)：
 
 ```bash
-./python/mm_yolo/run_mm_yolo.sh <手機 IP 或 /dev/videoN 或 usb 或 mouse>
+./python/mm_gripper/run_mm_gripper.sh <手機 IP 或 /dev/videoN 或 usb 或 mouse>
 ```
 
 ## 測試
 
 ```bash
-conda activate mm_yolo
+conda activate mm_game
 python -m pytest tests -q
 ```
 
 ## 協作
 
-第一次設定：
+先照上面的「安裝」做一次，跑 `python -m pytest tests -q` 確認環境正常。
 
-```bash
-git clone https://github.com/lihong0324/mm-gesture-control.git
-cd mm-gesture-control
-conda create -n mm_yolo python=3.11 -y && conda activate mm_yolo
-pip install -r python/mm_yolo/requirements.txt     # 完整步驟（含 opencv 重裝）見 python/mm_yolo/README.md「安裝」
-python -m pytest tests -q                          # 確認環境正常
-```
-
-- 專案放在哪個資料夾都可以，腳本只用相對路徑。Isaac Sim 不在 `~/isaacsim6.0.1`、conda 不在 `~/miniconda3`
-  的話，用環境變數 `ISAAC_SIM_DIR` / `MM_PYTHON` 指定（見 `run_mm_yolo.sh` 檔頭）。
+- 專案放在哪個資料夾都可以，腳本只用相對路徑。Isaac Sim / conda 不在預設位置的話，用環境變數
+  `ISAAC_SIM_DIR` / `MM_PYTHON` 指定（見 `run_mm_gripper.sh` 檔頭）。
 - 開發流程：從 `main` 開分支（例如 `feature/xxx`、`fix/xxx`），改完跑 `python -m pytest tests -q`，
   再開 Pull Request 合回 `main`，不要直接推 `main`。
 - `mm_demo.usd` 是二進位檔，git 沒辦法合併：要改場景先跟其他人說一聲，避免兩個人同時改。
-  桌子 / 物體 / 目標區是 `mm_yolo_setup.py` 執行時才加進去的，改這些只要改程式，不用動場景檔。
+  桌子 / 物體 / 目標區是 `mm_gripper_setup.py` 執行時才加進去的，改這些只要改程式，不用動場景檔。
 - 手部校正檔 `calib/hand_calib.json`、參數面板存檔 `calib/tuning.json` 是每個人自己的，不進 git。
 
 ## 版控規則
 
 | 內容 | 進 git？ | 說明 |
 |---|---|---|
-| `python/mm_yolo/models/yolo26n-hand.pt` | 是 | 自己訓練的 YOLO26 手部權重，clone 下來就能用 YOLO 後端 |
+| `python/mm_gripper/models/yolo26n-hand.pt` | 是 | 自己訓練的 YOLO26 手部權重，clone 下來就能用 YOLO 後端 |
 | 其他 `models/`（`hand_landmarker.task`、`yolo26n-pose.pt`） | 否 | 第一次執行 / 訓練時自動下載 |
-| `python/mm_yolo/runs/` | 否 | YOLO 訓練紀錄（重新訓練用 `python/mm_yolo/train_yolo_hand.py`，資料集下載到 `~/datasets/hand-keypoints`） |
-| `python/mm_yolo/calib/` | 否 | 個人手部校正 / 參數面板存檔 |
-| `python/mm_yolo/recordings/` | 否 | 相機錄影（`compare_backends.py` 用），檔案很大 |
+| `python/mm_gripper/runs/` | 否 | YOLO 訓練紀錄（重新訓練用 `python/mm_gripper/train_yolo_hand.py`，資料集下載到 `~/datasets/hand-keypoints`） |
+| `python/mm_gripper/calib/` | 否 | 個人手部校正 / 參數面板存檔 |
+| `python/mm_gripper/recordings/` | 否 | 相機錄影（`compare_backends.py` 用），檔案很大 |
 
 ## 授權
 

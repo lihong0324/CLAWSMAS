@@ -1,8 +1,8 @@
 # ============================================================
-# mm_yolo 手勢遙控（夾爪版）—— 相機 / 手勢端主程式（conda 環境 mm_yolo，不是貼進 Isaac Sim）
+# mm_gripper 手勢遙控（夾爪版）—— 相機 / 手勢端主程式（conda 環境 mm_game，不是貼進 Isaac Sim）
 #
 #   DroidCam 畫面 -> MediaPipe 或 YOLO26 手部 21 點 -> 右手 = 手臂位置 + 夾爪、左手 = 離合 + 視角
-#   -> UDP 指令 -> Isaac Sim（mm_yolo_isaac_control.py）  <- UDP 遙測（末端、夾爪、物體、分數）
+#   -> UDP 指令 -> Isaac Sim（mm_gripper_isaac_control.py）  <- UDP 遙測（末端、夾爪、物體、分數）
 #
 # 執行：
 #   python gesture_controller.py                                  # MediaPipe（預設），DroidCam 預設 IP
@@ -14,7 +14,7 @@
 #
 # 畫面模式：左上角的「遊玩 / 專業」按鈕（或按 P）切換。專業模式右邊多一欄參數面板，用滑鼠按 − / ＋ 調整
 #           （夾取範圍、手臂靈敏度…），調過的值存在 calib/tuning.json
-# 視窗按鍵：空白 暫停   H 回原位   C 重設視角   R 重新開始（分數 + 物體）   O 張開夾爪
+# 視窗按鍵：空白 暫停   H 回原位（視角也重設）   C 重設視角   R 重新開始（分數 + 物體）   O 張開夾爪
 #           G 鎖住 / 解鎖夾爪（搬運時手指亂動也不會鬆開）   K 校正手（張開 -> 握拳）
 #           - / = 手臂倍率 ×0.8 / ×1.25（敏感度）   V 開始 / 停止錄影   M 切換鏡像   Q / Esc 離開
 # ============================================================
@@ -398,6 +398,7 @@ def main():
                 print("[狀態] 暫停" if paused else "[狀態] 繼續")
             elif key == ord("h"):
                 link.fire(proto.EVENT_HOME)
+                mapper.home()
             elif key == ord("r"):
                 link.fire(proto.EVENT_RESET_GAME)
             elif key == ord("c"):

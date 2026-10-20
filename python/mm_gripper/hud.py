@@ -52,7 +52,7 @@ BTN = _hex("#5C5651")         # 按鈕
 BTN_ON = _hex("#7D8F74")      # 選中的按鈕
 SHADE = _hex("#2A2725")       # 文字描邊
 
-# (封包裡的手指通道, 手指, 實際控制的夾爪)：食指 = B 爪、中指 = A 爪（mm_yolo_isaac_control.py 的 MY_JAW_JOINTS）
+# (封包裡的手指通道, 手指, 實際控制的夾爪)：食指 = B 爪、中指 = A 爪（mm_gripper_isaac_control.py 的 MY_JAW_JOINTS）
 JAW_LABELS = (("C", "拇指", "C 爪"), ("A", "食指", "B 爪"), ("B", "中指", "A 爪"))
 
 _FONT_DIR = "/usr/share/fonts/opentype/noto"
@@ -312,7 +312,9 @@ class Hud:
             cv2.circle(img, _pt(ap), a_rad, STONE, 1, cv2.LINE_AA)
 
     def _draw_arm_stick(self, img, mapper, out, w, h, s):
-        """搖桿模式：起點的死區圈 + 推到底的圈，手掌連一條線過去；圈外越遠手臂越快"""
+        """搖桿模式：起點的死區圈 + 外圈，手掌連一條線過去；離中心越遠手臂越快
+        外圈畫成跟左手視角搖桿一樣大（cam_radius），只是記號：實際推到底的距離還是 rate_full_m，
+        通常比外圈遠（手離鏡頭 0.6 m 時約 1.7 倍）。死區圈照 rate_deadzone_m / rate_full_m 的比例縮"""
         r = mapper.right
         if not out.clutch or mapper.anchor is None or r.palm_px is None:
             return
@@ -320,7 +322,8 @@ class Hud:
         a = mapper.anchor
         k = f / a[2]                                        # 起點那個距離上，1 m = 幾像素
         c = np.array([a[0] * k + w / 2, a[1] * k + h / 2])
-        dead, full = int(self.cfg.rate_deadzone_m * k), int(self.cfg.rate_full_m * k)
+        full = int(self.cfg.cam_radius * h)
+        dead = int(full * self.cfg.rate_deadzone_m / max(self.cfg.rate_full_m, 1e-6))
         moving = bool(np.any(np.abs(out.arm_vel) > 1e-6))
         cv2.circle(img, _pt(c), full, SHADE, max(3, int(5 * s)), cv2.LINE_AA)
         cv2.circle(img, _pt(c), full, SAGE, max(1, int(2 * s)), cv2.LINE_AA)
@@ -635,7 +638,7 @@ class Hud:
         elif info.get("camera_error"):
             msg, col = info["camera_error"], CLAY
         elif not info.get("isaac_ok"):
-            msg, col = "等待 Isaac Sim 端啟動 mm_yolo_isaac_control.py", CLAY
+            msg, col = "等待 Isaac Sim 端啟動 mm_gripper_isaac_control.py", CLAY
         elif info.get("notice"):
             msg, col = info["notice"], MAUVE
         if msg:

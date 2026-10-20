@@ -1,7 +1,7 @@
 # 手勢 / 相機端（gesture_controller.py）的套件；Isaac Sim 端只用標準函式庫，不需要安裝任何東西
-#   conda create -n mm_yolo python=3.11 -y
-#   conda activate mm_yolo
-#   pip install -r python/mm_yolo/requirements.txt
+#   conda create -n mm_game python=3.11 -y
+#   conda activate mm_game
+#   pip install -r python/mm_gripper/requirements.txt
 #   pip install --force-reinstall --no-deps opencv-contrib-python==$(python -c "import cv2;print(cv2.__version__)").*
 #     ↑ ultralytics 會另外裝 opencv-python，兩個 cv2 會互相覆蓋；最後重裝一次 contrib 版讓 cv2 維持完整
 mediapipe>=0.10.14      # MediaPipe 後端（預設）；會一起裝 opencv-contrib-python

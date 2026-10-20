@@ -5,7 +5,7 @@
 #                                                           <- UDP 遙測（末端位置、分數）
 #   同時在相機畫面上畫出遊戲操控 HUD。
 #
-# 執行（先 conda activate mm_class，環境建立方式見 README.md）：
+# 執行（先 conda activate mm_game，環境建立方式見 README.md）：
 #   python gesture_controller.py                              # 預設 DroidCam 192.168.50.251:4747
 #   python gesture_controller.py --source 192.168.1.23        # 其他手機 IP
 #   python gesture_controller.py --source /dev/video2         # DroidCam 虛擬攝影機
