@@ -24,6 +24,7 @@ simulation_app = SimulationApp({"headless": False, "width": 1920, "height": 1080
 
 import omni.kit.app  # noqa: E402
 import omni.usd  # noqa: E402
+from isaac_realtime import RealtimeStepper  # noqa: E402
 
 USD_FILE_PATH = os.path.normpath(os.path.join(PY_DIR, "..", "mm_demo.usd"))
 if len(sys.argv) > 1 and sys.argv[1].endswith((".usd", ".usda", ".usdc")):
@@ -56,8 +57,9 @@ for script_path in SCRIPT_FILES:
         app.update()
 
 print("\n[MM] Isaac Sim 端就緒，等待手勢程式連線。")
+stepper = RealtimeStepper(shared_globals.get("world"))     # 模擬跟上真實時間（見 isaac_realtime.py）
 while simulation_app.is_running():
-    app.update()
+    stepper.update(app)
 
 sock = shared_globals.get("_mm_sock")
 if sock is not None:

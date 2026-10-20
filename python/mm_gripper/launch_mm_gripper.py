@@ -29,6 +29,7 @@ simulation_app = SimulationApp({"headless": HEADLESS, "width": 1920, "height": 1
 
 import omni.kit.app  # noqa: E402
 import omni.usd  # noqa: E402
+from isaac_realtime import RealtimeStepper  # noqa: E402
 
 USD_FILE_PATH = os.path.normpath(os.path.join(PY_DIR, "..", "mm_demo.usd"))
 for _arg in sys.argv[1:]:
@@ -72,9 +73,10 @@ if GAME_VIEW and not HEADLESS:
         print(f"[MY] toggle_ui 動作不可用（{e}），改用 /app/window/hideUi")
     print("[MY] 只顯示遊玩畫面：F7 = 顯示 / 隱藏介面，F11 = 全螢幕")
 
+stepper = RealtimeStepper(shared_globals.get("world"))     # 模擬跟上真實時間（見 isaac_realtime.py）
 print("\n[MY] Isaac Sim 端就緒，等待手勢程式連線。")
 while simulation_app.is_running():
-    app.update()
+    stepper.update(app)
 
 sock = shared_globals.get("_my_sock")
 if sock is not None:

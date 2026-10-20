@@ -13,6 +13,7 @@ MM 課的手勢遙控遊戲：用相機拍雙手，透過 UDP 控制 Isaac Sim �
 ├── v2_frankaFR3_3Fingers.usdz      # 機器人資產包，mm_demo.usd 用相對路徑引用（要跟它放在同一層）
 ├── python/
 │   ├── isaac_cjk_font.py           # python.sh 啟動時讓 omni.ui 面板顯示中文
+│   ├── isaac_realtime.py           # 啟動腳本的主迴圈：算圖太慢時多補幾步物理，模擬跟上真實時間
 │   ├── mm_class/                   # 手勢遙控遊戲：右手搖桿、左手油門控制手臂，吃金幣小遊戲（見其 README）
 │   └── mm_gripper/                 # 手勢遙控夾爪版：手的位置（含深度）-> 手臂、手指彎曲 -> 三指夾爪，
 │                                   # MediaPipe / YOLO26 / fusion 後端（見其 README）
