@@ -140,18 +140,9 @@
 
 ## 安裝
 
-```bash
-conda create -n mm_game python=3.11 -y
-conda activate mm_game
-pip install -r python/mm_gripper/requirements.txt
-# ultralytics 會另外裝 opencv-python，跟 mediapipe 的 opencv-contrib-python 互相覆蓋 cv2，最後重裝一次 contrib：
-pip install --force-reinstall --no-deps "opencv-contrib-python==$(pip show opencv-python | sed -n 's/^Version: //p')"
-```
+見[最外層 README 的「安裝」](../../README.md#安裝)（Isaac Sim、conda 環境 `mm_game`、相機）。
 
-（mm_class 與 mm_gripper 共用同一個 mm_game 環境：mm_gripper 的套件是 mm_class 的超集，照這裡裝好兩邊都能跑。）
-DroidCam 設定同 [mm_class](../mm_class/README.md#2-droidcam二選一)。
-
-### YOLO26 後端（選用）：訓練步驟
+## YOLO26 後端（選用）：訓練步驟
 
 YOLO26 沒有現成的手部模型。**已經訓練好的權重 `models/yolo26n-hand.pt` 有放進 git**，clone 下來就能用
 `--backend yolo` / `--backend fusion`，不用自己訓練；下面的步驟是要重新訓練或改模型時才需要。

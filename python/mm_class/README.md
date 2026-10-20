@@ -68,25 +68,7 @@
 
 ## 安裝
 
-### 1. 手勢端 Python 環境（只需做一次）
-
-```bash
-conda create -n mm_game python=3.11 -y
-conda activate mm_game
-pip install -r python/mm_class/requirements.txt
-```
-
-### 2. DroidCam（二選一）
-
-- **Wi-Fi 直連（推薦，不需要電腦端驅動）**：手機開 DroidCam App，電腦與手機在同一個網路，
-  用 App 畫面上顯示的 Wi-Fi IP 當 `--source`，例如 `--source 192.168.1.23`
-  （程式會讀 `http://192.168.1.23:4747/video`）。DroidCam 同時只能給一個客戶端，
-  電腦上的 `droidcam` 視窗要先關掉。
-- **虛擬攝影機**：開電腦上的 `droidcam` 客戶端連上手機，`ls /dev/video*` 找到裝置後用
-  `--source /dev/videoN`。如果沒有 `/dev/video*`，代表 `v4l2loopback-dc` 模組沒載入：
-  `sudo modprobe v4l2loopback-dc`。
-
-手機建議橫放、固定在螢幕上方，畫面要拍得到雙手舉到胸前的範圍；光線充足、背景不要太雜。
+見[最外層 README 的「安裝」](../../README.md#安裝)（Isaac Sim、conda 環境 `mm_game`、DroidCam）。
 
 ## 執行
 
