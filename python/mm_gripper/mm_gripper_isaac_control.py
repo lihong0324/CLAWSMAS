@@ -811,8 +811,10 @@ print(f"[MY] 等待手勢指令 UDP {MY_BIND_HOST}:{MY_CMD_PORT}")
 
 
 def my_go_home():
+    """手臂回原位，視角也回到初始位置（H、雙手舉高、面板的「回原位」按鈕都走這裡）"""
     my["homing"] = True
     print("[MY] 回原位")
+    my_reset_camera()
 
 
 def _my_handle_event(msg):

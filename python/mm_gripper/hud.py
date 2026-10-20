@@ -312,7 +312,9 @@ class Hud:
             cv2.circle(img, _pt(ap), a_rad, STONE, 1, cv2.LINE_AA)
 
     def _draw_arm_stick(self, img, mapper, out, w, h, s):
-        """搖桿模式：起點的死區圈 + 推到底的圈，手掌連一條線過去；圈外越遠手臂越快"""
+        """搖桿模式：起點的死區圈 + 外圈，手掌連一條線過去；離中心越遠手臂越快
+        外圈畫成跟左手視角搖桿一樣大（cam_radius），只是記號：實際推到底的距離還是 rate_full_m，
+        通常比外圈遠（手離鏡頭 0.6 m 時約 1.7 倍）。死區圈照 rate_deadzone_m / rate_full_m 的比例縮"""
         r = mapper.right
         if not out.clutch or mapper.anchor is None or r.palm_px is None:
             return
@@ -320,7 +322,8 @@ class Hud:
         a = mapper.anchor
         k = f / a[2]                                        # 起點那個距離上，1 m = 幾像素
         c = np.array([a[0] * k + w / 2, a[1] * k + h / 2])
-        dead, full = int(self.cfg.rate_deadzone_m * k), int(self.cfg.rate_full_m * k)
+        full = int(self.cfg.cam_radius * h)
+        dead = int(full * self.cfg.rate_deadzone_m / max(self.cfg.rate_full_m, 1e-6))
         moving = bool(np.any(np.abs(out.arm_vel) > 1e-6))
         cv2.circle(img, _pt(c), full, SHADE, max(3, int(5 * s)), cv2.LINE_AA)
         cv2.circle(img, _pt(c), full, SAGE, max(1, int(2 * s)), cv2.LINE_AA)

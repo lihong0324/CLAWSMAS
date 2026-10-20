@@ -23,7 +23,7 @@
 #   ☝ 只伸食指   視角：以比出食指那一刻的位置為中心，左右 = 環繞、上下 = 放大縮小（速度）
 #   🖐 張開       不動作
 #
-# 雙手張開舉高 home_hold_sec 秒 = 手臂回原位
+# 雙手張開舉高 home_hold_sec 秒 = 手臂回原位（蓄力時手臂停住；回原位之後右手要先放回預設位置）
 #
 # 座標：已左右鏡像的畫面像素（x 右、y 下）。測試：python -m pytest tests/test_mm_gripper_logic.py -q
 # ============================================================
@@ -555,6 +555,12 @@ class GestureMapper:
     def reset_clutch(self):
         self.clutch_on = False
 
+    def home(self):
+        """回原位（H 或雙手舉高）：手臂停住，右手要先放回預設位置才重新開始。
+        不重設的話搖桿起點還是舊的：手舉高做回原位手勢時離起點很遠，手臂一回到原位又馬上被帶走"""
+        self.clutch_on = False
+        self.right.ready, self.right.dwell, self.right.dwell_t0 = False, 0.0, None
+
     def home_px(self, side, w, h):
         """(預設位置的像素座標, 圓圈半徑)"""
         fx, fy = self.cfg.home_right if side == "right" else self.cfg.home_left
@@ -738,11 +744,15 @@ class GestureMapper:
         self._update_right(sides["right"], w, h, t)
         self._update_left(sides["left"], w, h, t)
         r, l, c = self.right, self.left, self.cfg
+        home_progress, event = self._update_home(t, h)
+        if event == "home":
+            self.home()
 
         # 離合：one_hand = 右手在畫面裡就跟；left_fist = 左手握拳 且 右手在畫面裡
         # （右手不見之後再回來，要先回到預設位置 r.ready 才開始跟，起點 = 右邊中間）
+        # 雙手舉高蓄力回原位的時候手臂先停住（單手模式下右手舉高本來會讓手臂一直往上）
         want = True if c.clutch_mode == "one_hand" else (l.present and l.mode == LEFT_CLUTCH)
-        can = want and r.present and r.pos_cam is not None and r.ready
+        can = want and r.present and r.pos_cam is not None and r.ready and home_progress <= 0
         if can and (not self.clutch_on or r.jumped):
             self.clutch_id += 1                     # 新的起點：Isaac 端看到新 id 只記錄、不移動
             self.anchor = r.pos_cam.copy()
@@ -764,5 +774,5 @@ class GestureMapper:
         out.grip = {j: r.grip[j].copy() for j in JAWS}
         if l.mode == LEFT_CAMERA:
             out.cam_orbit, out.cam_zoom = float(l.value[0]), float(l.value[1])
-        out.home_progress, out.event = self._update_home(t, h)
+        out.home_progress, out.event = home_progress, event
         return out

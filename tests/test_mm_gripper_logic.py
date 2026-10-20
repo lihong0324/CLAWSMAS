@@ -317,6 +317,32 @@ def test_home_gesture_fires_once():
     assert events.count("home") == 1
 
 
+def test_home_gesture_stops_arm_and_needs_home_zone():
+    """單手模式：雙手舉高蓄力時手臂不能被舉高的右手帶著往上；回原位後右手要先放回圓圈"""
+    m, c = gl.GestureMapper(gl.MapperConfig(clutch_mode="one_hand")), Clock()
+    home, _ = m.home_px("right", W, H)
+    out = c.run(m, [right(center=tuple(home))], 30)
+    assert out.clutch
+    hands = [right(center=(home[0], 150)), left_open(center=(300, 150))]
+    outs = [c.run(m, hands, 1) for _ in range(80)]
+    assert any(o.event == "home" for o in outs)
+    assert all(not o.clutch for o in outs[5:])                             # 蓄力開始後手臂就停住
+    out = c.run(m, [right(center=(home[0], 150))], 30)                     # 放下左手、右手還舉著：不跟
+    assert not out.clutch and not m.right.ready
+    out = c.run(m, [right(center=tuple(home))], 30)                        # 放回圓圈：新的起點
+    assert out.clutch and np.allclose(out.arm_vel, 0)
+
+
+def test_home_key_needs_home_zone():
+    m, c = gl.GestureMapper(gl.MapperConfig(clutch_mode="one_hand")), Clock()
+    home, _ = m.home_px("right", W, H)
+    out = c.run(m, [right(center=tuple(home))], 30)
+    cid = out.clutch_id
+    m.home()
+    out = c.run(m, [right(center=tuple(home))], 30)                        # 手本來就在圓圈裡：停一下就重新起算
+    assert out.clutch and out.clutch_id == cid + 1
+
+
 # ------------------------------------------------------------
 # 校正
 # ------------------------------------------------------------
