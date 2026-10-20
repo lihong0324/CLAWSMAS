@@ -29,7 +29,7 @@
 ## 系統架構
 
 ```
- 手機 DroidCam ──Wi-Fi MJPEG / v4l2──▶ gesture_controller.py（conda 環境 mm_class）
+ 手機 DroidCam ──Wi-Fi MJPEG / v4l2──▶ gesture_controller.py（conda 環境 mm_game）
                                         │ camera_source.py   背景執行緒抓最新一幀（不累積延遲）
                                         │ hand_tracker.py    MediaPipe Hand Landmarker（21 點 × 2 手）
                                         │ gesture_logic.py   左右手分配、手形判斷（張開 / 握拳 / 食指）、
@@ -55,7 +55,7 @@
 
 | 檔案 | 執行位置 | 說明 |
 |---|---|---|
-| `gesture_controller.py` | conda `mm_class` | 主程式：相機 → 手勢 → HUD → UDP |
+| `gesture_controller.py` | conda `mm_game` | 主程式：相機 → 手勢 → HUD → UDP |
 | `gesture_logic.py` | 同上 | 純 numpy 手勢邏輯（有單元測試） |
 | `hand_tracker.py` | 同上 | MediaPipe 包裝，第一次執行自動下載模型到 `models/` |
 | `camera_source.py` | 同上 | DroidCam / webcam / 串流網址 |
@@ -71,8 +71,8 @@
 ### 1. 手勢端 Python 環境（只需做一次）
 
 ```bash
-conda create -n mm_class python=3.11 -y
-conda activate mm_class
+conda create -n mm_game python=3.11 -y
+conda activate mm_game
 pip install -r python/mm_class/requirements.txt
 ```
 
@@ -108,7 +108,7 @@ pip install -r python/mm_class/requirements.txt
      `python/mm_class/mm_isaac_arm_control.py`
 2. 手勢端：
    ```bash
-   conda activate mm_class
+   conda activate mm_game
    cd python/mm_class
    python gesture_controller.py --source 192.168.1.23
    ```

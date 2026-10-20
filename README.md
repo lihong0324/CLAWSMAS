@@ -22,7 +22,7 @@ MM 課的手勢遙控遊戲：用相機拍雙手，透過 UDP 控制 Isaac Sim �
 ## 需求環境
 
 - [Isaac Sim](https://developer.nvidia.com/isaac/sim) 6.0.1（預設裝在 `~/isaacsim6.0.1`，可用 `ISAAC_SIM_DIR` 覆寫）
-- 手勢 / 相機端用 conda 環境（`mm_class` 或 `mm_yolo`），套件見各資料夾的 `requirements.txt`
+- 手勢 / 相機端用 conda 環境 `mm_game`（mm_class 與 mm_yolo 共用），套件見各資料夾的 `requirements.txt`
 
 ## 快速開始
 
@@ -49,7 +49,7 @@ MM 課的手勢遙控遊戲：用相機拍雙手，透過 UDP 控制 Isaac Sim �
 ## 測試
 
 ```bash
-conda activate mm_yolo
+conda activate mm_game
 python -m pytest tests -q
 ```
 
@@ -60,7 +60,7 @@ python -m pytest tests -q
 ```bash
 git clone https://github.com/lihong0324/mm-gesture-control.git
 cd mm-gesture-control
-conda create -n mm_yolo python=3.11 -y && conda activate mm_yolo
+conda create -n mm_game python=3.11 -y && conda activate mm_game
 pip install -r python/mm_yolo/requirements.txt     # 完整步驟（含 opencv 重裝）見 python/mm_yolo/README.md「安裝」
 python -m pytest tests -q                          # 確認環境正常
 ```

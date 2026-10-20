@@ -97,7 +97,7 @@
 ## 系統架構
 
 ```
- 手機 DroidCam ──Wi-Fi MJPEG / v4l2──▶ gesture_controller.py（conda 環境 mm_yolo）
+ 手機 DroidCam ──Wi-Fi MJPEG / v4l2──▶ gesture_controller.py（conda 環境 mm_game）
                                         │ camera_source.py   背景執行緒抓最新一幀
                                         │ hand_tracker.py    MediaPipe / YOLO26 -> 21 點（同一種 Hand 格式）
                                         │ hand_geometry.py   手掌大小 -> 深度 -> 相機座標 (m)、手指彎曲特徵
@@ -122,7 +122,7 @@
 
 | 檔案 | 執行位置 | 說明 |
 |---|---|---|
-| `gesture_controller.py` | conda `mm_yolo` | 主程式：相機 → 手勢 → HUD → UDP |
+| `gesture_controller.py` | conda `mm_game` | 主程式：相機 → 手勢 → HUD → UDP |
 | `hand_geometry.py` | 同上 | 純 numpy：深度、手指彎曲特徵、假手（測試用） |
 | `gesture_logic.py` | 同上 | 純 numpy：手勢邏輯、校正（有單元測試） |
 | `hand_tracker.py` | 同上 | MediaPipe / YOLO26 兩種後端 |
@@ -141,14 +141,14 @@
 ## 安裝
 
 ```bash
-conda create -n mm_yolo python=3.11 -y
-conda activate mm_yolo
+conda create -n mm_game python=3.11 -y
+conda activate mm_game
 pip install -r python/mm_yolo/requirements.txt
 # ultralytics 會另外裝 opencv-python，跟 mediapipe 的 opencv-contrib-python 互相覆蓋 cv2，最後重裝一次 contrib：
 pip install --force-reinstall --no-deps "opencv-contrib-python==$(pip show opencv-python | sed -n 's/^Version: //p')"
 ```
 
-（已經有 mm_class 環境的話也可以 `conda create -n mm_yolo --clone mm_class -y` 再 `pip install ultralytics`。）
+（mm_class 與 mm_yolo 共用同一個 mm_game 環境：mm_yolo 的套件是 mm_class 的超集，照這裡裝好兩邊都能跑。）
 DroidCam 設定同 [mm_class](../mm_class/README.md#2-droidcam二選一)。
 
 ### YOLO26 後端（選用）：訓練步驟
@@ -162,7 +162,7 @@ YOLO26 沒有現成的手部模型。**已經訓練好的權重 `models/yolo26n-
 
 1. **準備**（只做一次）：
    ```bash
-   conda activate mm_yolo
+   conda activate mm_game
    cd python/mm_yolo
    nvidia-smi                    # 確認 GPU 空著：訓練時不要同時開 Isaac Sim，兩個會搶 GPU
    ```
@@ -237,7 +237,7 @@ ISAAC_ARGS="--game-view" ./python/mm_yolo/run_mm_yolo.sh     # Isaac Sim 只顯�
 分開啟動：
 1. Isaac Sim：`~/isaacsim6.0.1/python.sh python/mm_yolo/launch_mm_yolo.py`（先 `conda deactivate`），
    或 Script Editor 開 `mm_demo.usd` → 貼上執行 `mm_yolo_setup.py` → 貼上執行 `mm_yolo_isaac_control.py`
-2. 手勢端：`conda activate mm_yolo && cd python/mm_yolo && python gesture_controller.py --source <手機 IP>`
+2. 手勢端：`conda activate mm_game && cd python/mm_yolo && python gesture_controller.py --source <手機 IP>`
 
 **第一次用請按 `K` 校正**（約 7 秒）：依畫面指示右手 ① 張開（五指撐開、掌心朝鏡頭）→ ② 握拳（大拇指包住、握緊），
 每個姿勢先準備 1.5 秒再量 2 秒。

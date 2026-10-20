@@ -1,6 +1,6 @@
 # 手勢 / 相機端（gesture_controller.py）的套件；Isaac Sim 端只用標準函式庫，不需要安裝任何東西
-#   conda create -n mm_class python=3.11 -y
-#   conda activate mm_class
+#   conda create -n mm_game python=3.11 -y
+#   conda activate mm_game
 #   pip install -r python/mm_class/requirements.txt
 mediapipe>=0.10.14      # 會一起裝 opencv-contrib-python；不要另外裝 opencv-python（兩個 cv2 會互相覆蓋）
 numpy
