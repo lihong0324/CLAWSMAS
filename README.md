@@ -78,7 +78,7 @@ python -m pytest tests -q                          # 全部通過 = 環境正常
 
 右手在空間中怎麼移，手臂就怎麼移（左右 / 上下 / 前後，前後用手掌在畫面上的大小推算深度）；
 大拇指 / 食指 / 中指彎曲 = 三指夾爪的 C / A / B 爪跟著彎（三指固定 120° 對稱）；
-左手握拳 = 離合、比食指 = 轉視角。桌上有方塊 / 圓柱 / 長條，夾起來放進目標區得分。
+左手握拳 = 離合、比食指 = 轉視角。桌上有方塊 / 圓柱 / 長條，夾起來放進籃子得分。
 手部關鍵點可以用 MediaPipe（預設）或自己訓練的 YOLO26-pose。見 [python/mm_gripper/README.md](python/mm_gripper/README.md)：
 
 ```bash
@@ -101,7 +101,7 @@ python -m pytest tests -q
 - 開發流程：從 `main` 開分支（例如 `feature/xxx`、`fix/xxx`），改完跑 `python -m pytest tests -q`，
   再開 Pull Request 合回 `main`，不要直接推 `main`。
 - `mm_demo.usd` 是二進位檔，git 沒辦法合併：要改場景先跟其他人說一聲，避免兩個人同時改。
-  桌子 / 物體 / 目標區是 `mm_gripper_setup.py` 執行時才加進去的，改這些只要改程式，不用動場景檔。
+  桌子 / 物體 / 籃子是 `mm_gripper_setup.py` 執行時才加進去的，改這些只要改程式，不用動場景檔。
 - 手部校正檔 `calib/hand_calib.json`、參數面板存檔 `calib/tuning.json` 是每個人自己的，不進 git。
 
 ## 版控規則

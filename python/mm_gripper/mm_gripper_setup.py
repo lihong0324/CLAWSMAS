@@ -7,7 +7,7 @@
 #   1. 停掉舊的 callback / 鍵盤訂閱 / 視窗 / UDP socket（mm_class、fr3_* 腳本留下的也一起停）
 #   2. 停用場景殘留物（空殼剛體、舊測試標記）
 #   3. 夾爪：取消碰撞體群組的 Instanceable、幫沒有碰撞體的手指補 Collider、綁高摩擦材質
-#   4. 建一張桌子（靜態）+ 三個可以夾的物體（方塊 / 圓柱 / 長條）+ 目標區標記
+#   4. 建一張桌子（靜態）+ 三個可以夾的物體（方塊 / 圓柱 / 長條）+ 籃子（四面矮牆，物體放進去就得分）
 #   5. World / Articulation / 物體 RigidPrim，手臂回初始姿態、夾爪張開
 #   6. 定義 mm_gripper_isaac_control.py 需要的共用變數：
 #      robot / world / ARM_JOINT_NAMES / ARM_JOINT_LIMITS_DEG / GRIPPER_JOINT_NAMES /
@@ -60,28 +60,32 @@ ARTICULATION_VEL_ITERS = 1             # TGS 求解器建議速度迭代 <= 1；
 # 桌子（靜態方塊）：桌面高度 table_z，手臂夾東西時 TCP 不用貼地（貼地時手臂接近水平伸直，重力力矩撐不住）
 MY_TABLE = {"min": np.array([0.28, -0.42, 0.0]), "max": np.array([0.72, 0.42, 0.12])}
 MY_TABLE["z"] = float(MY_TABLE["max"][2])
-# 目標區：把物體放進這個方框就得分（只是標記，沒有碰撞）
-MY_GOAL = {"center": np.array([0.42, -0.28]), "half": 0.11}   # 22 cm 見方（物體放大後跟著放大）
+# 籃子：把物體放進去就得分。half = 內側半寬（22 cm 見方），四面矮牆有碰撞（底就是桌面）。
+#   牆不高（6 cm）：夾著物體不用抬很高就翻得過去；物體最長的長條（14 cm）斜著也放得進去
+MY_GOAL = {"center": np.array([0.42, -0.28]), "half": 0.11, "wall": 0.012, "height": 0.06}
+MY_BASKET_COLOR = (0.604, 0.443, 0.282)          # 藤編棕
+MY_BASKET_FLOOR_COLOR = (0.769, 0.659, 0.510)
 # 夾爪方向：C 爪（對應大拇指）在遊戲相機預設視角裡的方向（度，從上面看）。
 #   0 = 正對鏡頭（最靠近自己）、90 = 畫面正左、180 = 最遠。60 = 左前方：像把右手伸出去，拇指在左下、
 #   食指 / 中指在右上，跟相機畫面裡看到的手一樣。mm_gripper_isaac_control.py 啟動時會轉第七軸（fr3_joint7）對到這個方向。
 #   ⚠️ 第七軸原本是 0°，轉到 60 要用掉約 -102°（限位 ±172.8°）。手臂往畫面左邊移動時第七軸還要再轉，
-#      角度設得更小（更靠近鏡頭，例如 30）的話，綠色目標區那一帶第七軸會頂到限位
+#      角度設得更小（更靠近鏡頭，例如 30）的話，籃子那一帶第七軸會頂到限位
 MY_C_JAW_VIEW_DEG = 60.0
 MY_VIEW_AZIM_DEG = 0.0            # 遊戲相機預設方位角（mm_gripper_isaac_control.py 的 MY_ORBIT_AZIM_DEG 會用這個值）
 MY_C_JAW_WORLD_DEG = None if MY_C_JAW_VIEW_DEG is None else MY_VIEW_AZIM_DEG - MY_C_JAW_VIEW_DEG   # 世界座標繞 z
 # 可以夾的物體：名稱、形狀、尺寸 (m)、質量 (kg)、顏色（莫蘭迪）、初始位置 (x, y)、yaw（度，繞 z）
 #   A/B 爪固定在三指 120° 對稱（mm_gripper_isaac_control.py 的 MY_SPREAD_FIXED）；長條的長軸（local y）
 #   跟 C 爪的方向垂直（夾爪姿態固定朝下，長條這樣擺時三指都夾在窄邊兩側）
-#   尺寸刻意做大、做輕（給小朋友玩）：夾爪張開時指尖圍成直徑約 15 cm 的圓，9 cm 的物體很好對準，
-#   而且夠高，夾爪不用壓到很低就碰得到（5 cm -> 7 cm -> 9 cm：實測 7 cm 還是「碰不到」）
+#   尺寸刻意做大、做輕（給小朋友玩）：夾爪張開時指尖圍成直徑約 15 cm 的圓，8 cm 的物體很好對準，
+#   而且夠高，夾爪不用壓到很低就碰得到（5 cm -> 7 cm -> 9 cm：實測 7 cm 還是「碰不到」；後來 9 cm 整體縮小 10%）
+#   顏色：三個各一種（紅 / 黃 / 藍），一眼分得出來
 MY_OBJECTS = [
-    {"name": "cube", "shape": "box", "size": (0.09, 0.09, 0.09), "mass": 0.04,
-     "color": (0.847, 0.769, 0.635), "xy": (0.48, 0.06)},
-    {"name": "cylinder", "shape": "cylinder", "size": (0.09, 0.09, 0.11), "mass": 0.04,
-     "color": (0.788, 0.639, 0.620), "xy": (0.60, 0.24)},
-    {"name": "bar", "shape": "box", "size": (0.06, 0.16, 0.06), "mass": 0.04,
-     "color": (0.580, 0.663, 0.722), "xy": (0.37, 0.25),
+    {"name": "cube", "shape": "box", "size": (0.081, 0.081, 0.081), "mass": 0.04,
+     "color": (0.851, 0.353, 0.290), "xy": (0.48, 0.06)},
+    {"name": "cylinder", "shape": "cylinder", "size": (0.081, 0.081, 0.099), "mass": 0.04,
+     "color": (0.925, 0.729, 0.235), "xy": (0.60, 0.24)},
+    {"name": "bar", "shape": "box", "size": (0.054, 0.144, 0.054), "mass": 0.04,
+     "color": (0.243, 0.553, 0.784), "xy": (0.37, 0.25),
      "yaw": 0.0 if MY_C_JAW_WORLD_DEG is None else MY_C_JAW_WORLD_DEG},
 ]
 for _o in MY_OBJECTS:
@@ -295,12 +299,26 @@ def _build_scene(mat):
     _color(table, (0.333, 0.314, 0.294))
     UsdPhysics.CollisionAPI.Apply(table.GetPrim())
     _bind(table.GetPrim(), mat)
-    # 目標區（薄片，無碰撞）
+    # 籃子：底（薄片，只是顏色，底的碰撞就是桌面）+ 四面牆（靜態碰撞）
     g = MY_GOAL
+    cx, cy, half, th, ht = g["center"][0], g["center"][1], g["half"], g["wall"], g["height"]
     goal = UsdGeom.Cube.Define(stage, f"{MY_ROOT}/goal")
     goal.CreateSizeAttr(1.0)
-    _xform(goal.GetPrim(), (g["center"][0], g["center"][1], MY_TABLE["z"] + 0.001), (2 * g["half"], 2 * g["half"], 0.002))
-    _color(goal, (0.655, 0.710, 0.612), 0.8)
+    _xform(goal.GetPrim(), (cx, cy, MY_TABLE["z"] + 0.001), (2 * half, 2 * half, 0.002))
+    _color(goal, MY_BASKET_FLOOR_COLOR)
+    out = half + th                              # 牆外側
+    zc = MY_TABLE["z"] + ht / 2
+    for name, pos, size in (("wall_xn", (cx - half - th / 2, cy, zc), (th, 2 * out, ht)),
+                            ("wall_xp", (cx + half + th / 2, cy, zc), (th, 2 * out, ht)),
+                            ("wall_yn", (cx, cy - half - th / 2, zc), (2 * half, th, ht)),
+                            ("wall_yp", (cx, cy + half + th / 2, zc), (2 * half, th, ht))):
+        wall = UsdGeom.Cube.Define(stage, f"{MY_ROOT}/basket/{name}")
+        wall.CreateSizeAttr(1.0)
+        _xform(wall.GetPrim(), pos, size)
+        _color(wall, MY_BASKET_COLOR)
+        UsdPhysics.CollisionAPI.Apply(wall.GetPrim())
+        _bind(wall.GetPrim(), mat)
+        _offsets(wall.GetPrim())
     # 物體
     for o in MY_OBJECTS:
         if o["shape"] == "cylinder":
@@ -329,7 +347,7 @@ def _build_scene(mat):
             PhysxSchema.PhysxRigidBodyAPI.Apply(prim).CreateMaxDepenetrationVelocityAttr().Set(MAX_DEPENETRATION_VEL)
         _bind(prim, mat)
         _offsets(prim)
-    print(f"[場景] 桌子（桌面 z={MY_TABLE['z']:.2f}）、目標區、物體 {[o['name'] for o in MY_OBJECTS]}")
+    print(f"[場景] 桌子（桌面 z={MY_TABLE['z']:.2f}）、籃子、物體 {[o['name'] for o in MY_OBJECTS]}")
 
 
 with Usd.EditContext(stage, _session):

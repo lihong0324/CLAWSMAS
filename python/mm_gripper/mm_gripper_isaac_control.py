@@ -7,7 +7,7 @@
 #         用 DLS Jacobian IK 追目標點，姿態固定朝下（同 mm_class）
 #   夾爪：每一爪 (根部 t2, 末節 t3) 0~1 -> _2 / _3 關節；A_1 / B_1 固定在三指 120° 對稱
 #   視角：cam_orbit / cam_zoom -> 遊戲相機 /World/game 環繞 / 放大縮小
-# 遊戲：把桌上的物體夾起來放進綠色目標區，放穩就 +1 分，物體換個位置重新出現。
+# 遊戲：把桌上的物體夾起來放進籃子，鬆手後物體在籃子裡停下來就 +1 分，物體換個位置重新出現。
 #
 # 安全機制：
 #   - 指令中斷超過 MY_WATCHDOG_SEC -> 手臂停住；夾爪「維持最後姿態」（夾著的東西不會掉）
@@ -144,11 +144,11 @@ MY_PARAM_DEFAULTS = {_k: float(globals()[_v[0]]) for _k, _v in MY_TUNABLE.items(
 
 # ---- 遊戲 ----
 MY_GAME_ENABLED = True
-MY_GOAL_SETTLE_SEC = 0.5      # 物體在目標區裡靜止多久算得分
+MY_GOAL_SETTLE_SEC = 0.5      # 物體在籃子裡靜止多久算得分（歪靠在牆上、疊在別的物體上都算）
 MY_REST_SPEED = 0.05          # 小於這個速度 (m/s) 算靜止
 MY_HELD_LIFT = 0.02           # 物體離桌面超過這麼高、又在 TCP 附近 = 夾著
 MY_HELD_DIST = 0.18
-MY_SPAWN_MIN = np.array([0.36, -0.12])   # 重新出現的範圍（避開目標區）
+MY_SPAWN_MIN = np.array([0.36, -0.12])   # 重新出現的範圍（會避開籃子）
 MY_SPAWN_MAX = np.array([0.62, 0.32])
 
 MY_SHOW_TARGET_MARKER = False  # 目標點小球（夾爪中間那顆）：小朋友版不顯示
@@ -705,7 +705,7 @@ def _my_grasp_assist(dt, tcp, rot):
 
 
 # ------------------------------------------------------------
-# 7. 遊戲：把物體放進目標區
+# 7. 遊戲：把物體放進籃子
 # ------------------------------------------------------------
 def _my_object_states():
     pos, _ = my_objects_view.get_world_poses()
@@ -726,15 +726,23 @@ def _my_place_object(i, xy):
     my_objects_view.set_velocities(np.zeros((1, 6)), indices=np.array([i]))
 
 
-def _my_in_goal(p):
-    return bool(np.all(np.abs(p[:2] - MY_GOAL["center"]) < MY_GOAL["half"] - 0.01))
+def _my_in_goal(p, size_z=0.0):
+    """物體中心在籃子內側，而且底部低於籃子口（夾著停在籃子正上方不算）"""
+    inside = np.all(np.abs(p[:2] - MY_GOAL["center"]) < MY_GOAL["half"])
+    return bool(inside and p[2] - size_z / 2 < _TABLE_Z + MY_GOAL.get("height", 0.0) + 0.01)
+
+
+def _my_near_basket(xy, r):
+    """半徑 r 的物體放在 xy 會不會壓到籃子（含牆）"""
+    reach = MY_GOAL["half"] + MY_GOAL.get("wall", 0.0) + r + 0.01
+    return bool(np.all(np.abs(np.asarray(xy) - MY_GOAL["center"]) < reach))
 
 
 def _my_spawn_xy(i, tcp, others):
     for _ in range(200):
         xy = _my_rng.uniform(MY_SPAWN_MIN, MY_SPAWN_MAX)
         p = np.array([xy[0], xy[1], _TABLE_Z + 0.05])
-        if _my_in_goal(p) or np.linalg.norm(xy - tcp[:2]) < 0.12:
+        if _my_near_basket(xy, np.linalg.norm(MY_OBJECTS[i]["size"][:2]) / 2) or np.linalg.norm(xy - tcp[:2]) < 0.12:
             continue
         if any(np.linalg.norm(xy - q[:2]) < 0.17 for k, q in enumerate(others) if k != i):
             continue
@@ -751,7 +759,7 @@ def my_reset_game():
     for i, o in enumerate(MY_OBJECTS):
         _my_place_object(i, o["xy"])
     g.update(state="playing", score=0, elapsed=0.0, started=False, held=None, settle={}, fallen={})
-    print("[MY] 遊戲重置：物體放回桌上，夾起來放進綠色目標區")
+    print("[MY] 遊戲重置：物體放回桌上，夾起來放進籃子")
 
 
 def _my_game_step(dt, tcp):
@@ -768,15 +776,15 @@ def _my_game_step(dt, tcp):
         if lifted and np.linalg.norm(p - tcp) < MY_HELD_DIST:
             held = o["name"]
             g["started"] = True
-        resting = np.linalg.norm(v[:3]) < MY_REST_SPEED and not lifted
-        # 放進目標區、放穩、而且已經鬆手 -> 得分
+        resting = np.linalg.norm(v[:3]) < MY_REST_SPEED
+        # 放進籃子、停下來、而且已經鬆手 -> 得分（籃子裡斜靠著牆 / 疊在別的物體上也算，不用平放）
         attached = my["attached"] is not None and my["attached"][0] == i
-        if _my_in_goal(p) and resting and not attached and np.linalg.norm(p - tcp) > 0.07:
+        if _my_in_goal(p, o["size"][2]) and resting and not attached and np.linalg.norm(p - tcp) > 0.07:
             g["settle"][i] = g["settle"].get(i, 0.0) + dt
             if g["settle"][i] >= MY_GOAL_SETTLE_SEC:
                 g["score"] += 1
                 g["settle"][i] = 0.0
-                print(f"[MY] {o['name']} 放進目標區！分數 {g['score']}")
+                print(f"[MY] {o['name']} 放進籃子！分數 {g['score']}")
                 _my_place_object(i, _my_spawn_xy(i, tcp, pos))
         else:
             g["settle"][i] = 0.0
@@ -888,7 +896,8 @@ def _my_send_telem(tcp):
     objs = []
     try:
         pos, _ = _my_object_states()
-        objs = [{"name": o["name"], "pos": [round(float(v), 3) for v in pos[i]]} for i, o in enumerate(MY_OBJECTS)]
+        objs = [{"name": o["name"], "pos": [round(float(v), 3) for v in pos[i]], "color": list(o["color"])}
+                for i, o in enumerate(MY_OBJECTS)]
     except Exception:
         pass
     msg = {
