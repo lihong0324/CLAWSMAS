@@ -48,6 +48,8 @@ PARAMS = (
           choices=(("rate", "搖桿（越遠越快）"), ("position", "位置（移多少跟多少）"))),
     Param("rate_speed", "搖桿最快速度", "local", 0.01, 0.03, 0.30, 100.0, "cm/s", 0, arm_mode="rate"),
     Param("rate_full_m", "手要推多遠才是最快", "local", 0.01, 0.05, 0.25, 100.0, "cm", 0, arm_mode="rate"),
+    Param("rate_deadzone_depth_m", "前後緩衝（這範圍內手臂不動）", "local", 0.01, 0.02, 0.15, 100.0, "cm", 0,
+          arm_mode="rate"),
     Param("gain_xy", "手臂靈敏度（左右上下）", "local", 0.05, 0.2, 2.0, 1.0, "×", 2, arm_mode="position"),
     Param("gain_depth", "手臂靈敏度（前後）", "local", 0.05, 0.2, 2.0, 1.0, "×", 2, arm_mode="position"),
     Param("max_speed", "手臂最快速度", "isaac", 0.05, 0.10, 0.60, 1.0, "m/s", 2),

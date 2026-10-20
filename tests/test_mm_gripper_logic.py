@@ -263,6 +263,17 @@ def test_grip_curve_softens_small_bends_but_fist_still_full():
     assert 0.1 < vals[1.0] < 0.7 and vals[1.6] == pytest.approx(vals[1.0] ** 1.6, abs=0.03)
 
 
+def test_thumb_jitter_is_suppressed_but_full_close_still_reaches_one():
+    """大拇指的彎曲度估得比較抖：小幅來回跳時 C 爪不跟著抖，握到底照樣 = 1、張開照樣 = 0"""
+    m, c = gl.GestureMapper(), Clock()
+    c.run(m, [right(curl=FIST, thumb=(0.6, 0.6))], 60)
+    vals = [c.run(m, [right(curl=FIST, thumb=(0.6 + (0.04 if k % 2 else -0.04),) * 2)], 1).grip["C"].copy()
+            for k in range(60)]
+    assert np.ptp(np.array(vals), axis=0).max() < 0.01
+    assert c.run(m, [right(curl=FIST, thumb=(1.0, 1.0))], 60).grip["C"][0] == 1.0
+    assert c.run(m, [right()], 60).grip["C"].max() == 0.0
+
+
 def test_index_maps_to_A_middle_to_B():
     m, c = gl.GestureMapper(), Clock()
     out = c.run(m, [right(curl={"A": (80, 150), "B": (0, 0)}, others_curl=(0, 0))], 30)
@@ -873,6 +884,16 @@ def test_rate_mode_deadzone_ignores_small_motion():
     c.run(m, [right()], 30)
     outs = [c.run(m, [right(center=(RIGHT_C[0] + (15 if k % 2 else -15), RIGHT_C[1] + 10))], 1) for k in range(60)]
     assert all(np.allclose(o.arm_vel, 0) for o in outs) and np.allclose(outs[-1].hand, 0)
+
+
+def test_rate_mode_depth_has_wider_buffer():
+    """前後留比較大的緩衝：手前後晃 6 cm 手臂不動，推 16 cm 才是最快"""
+    m = gl.GestureMapper()
+    for dz in (0.03, -0.06):
+        assert np.allclose(m.rate_offset(np.array([0.0, 0.0, dz])), 0)
+    assert m.rate_offset(np.array([0.0, 0.0, -0.10]))[2] > 0                 # 手靠近鏡頭 = 往前
+    assert m.rate_offset(np.array([0.0, 0.0, -0.16]))[2] == pytest.approx(1.0)
+    assert m.rate_offset(np.array([0.0, 0.0, -0.12]))[2] < 1.0
 
 
 def test_rate_mode_restarts_from_zero_after_reentry():
