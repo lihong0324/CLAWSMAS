@@ -1,0 +1,462 @@
+# ============================================================
+# mm_yolo 手勢遙控（夾爪版）—— 相機 / 手勢端主程式（conda 環境 mm_yolo，不是貼進 Isaac Sim）
+#
+#   DroidCam 畫面 -> MediaPipe 或 YOLO26 手部 21 點 -> 右手 = 手臂位置 + 夾爪、左手 = 離合 + 視角
+#   -> UDP 指令 -> Isaac Sim（mm_yolo_isaac_control.py）  <- UDP 遙測（末端、夾爪、物體、分數）
+#
+# 執行：
+#   python gesture_controller.py                                  # MediaPipe（預設），DroidCam 預設 IP
+#   python gesture_controller.py --backend yolo                   # YOLO26（要先 train_yolo_hand.py）
+#   python gesture_controller.py --backend fusion                 # YOLO26 + MediaPipe 結合
+#   python gesture_controller.py --source 192.168.1.23 --gain 0.8   # 指定 DroidCam 手機（預設 auto：有 USB 攝影機就用它）
+#   python gesture_controller.py --source usb                     # USB 網路攝影機（例如 Logitech C922）
+#   python gesture_controller.py --source mouse                   # 沒有相機：滑鼠模擬
+#
+# 畫面模式：左上角的「遊玩 / 專業」按鈕（或按 P）切換。專業模式右邊多一欄參數面板，用滑鼠按 − / ＋ 調整
+#           （夾取範圍、手臂靈敏度…），調過的值存在 calib/tuning.json
+# 視窗按鍵：空白 暫停   H 回原位   C 重設視角   R 重新開始（分數 + 物體）   O 張開夾爪
+#           G 鎖住 / 解鎖夾爪（搬運時手指亂動也不會鬆開）   K 校正手（張開 -> 握拳）
+#           - / = 手臂倍率 ×0.8 / ×1.25（敏感度）   V 開始 / 停止錄影   M 切換鏡像   Q / Esc 離開
+# ============================================================
+
+import argparse
+import random
+import socket
+import time
+
+import cv2
+import numpy as np
+
+import hand_geometry as hg
+import mm_protocol as proto
+from camera_source import DEFAULT_SOURCE, VideoRecorder
+from gesture_logic import (CALIB_PATH, LEFT_CLUTCH, Calibration, CalibrationSession, ControlOutput,
+                           GestureMapper, MapperConfig)
+from tuning import MODE_PRO, Tuning
+
+WINDOW = "MM Gesture Control"      # 視窗標題會加上實際用的後端，例如「MM Gesture Control - MediaPipe」
+SEND_PERIOD = 1.0 / proto.CMD_RATE_HZ
+# 相機超過這麼久沒新畫面才放開離合。DroidCam 走 Wi-Fi 會時好時壞地卡幾百毫秒（camera_check.py：手機 Wi-Fi
+# 省電時 ping 常跳到 100~300 ms）；卡住期間手臂本來就停在原地、心跳照送，所以不用太早放開（原本 0.6 秒，
+# 實際錄影 102 秒裡放開了 29 次）。畫面恢復時手若已經移動很多，GestureMapper 的跳動偵測（15 cm）會重新定錨
+CAMERA_STALE_SEC = 1.5
+CAMERA_PAUSE_SEC = 0.3     # 超過這麼久沒新畫面算一次「卡頓」（統計 + 恢復時提示）
+# 相機畫面比這個高度小（例如 DroidCam 640x480）就先放大再畫 HUD：直接在小畫面上寫字，
+# 視窗拉大時字跟著被放大變糊，看不清楚
+HUD_MIN_HEIGHT = 720
+
+
+def parse_args():
+    ap = argparse.ArgumentParser(description="手勢控制 Isaac Sim FR3 手臂 + 三指夾爪")
+    ap.add_argument("--source", default=DEFAULT_SOURCE,
+                    help=f"相機：auto / usb（USB 網路攝影機）/ 手機 IP[:埠] / 裝置編號 / /dev/videoN / 串流網址 / mouse，"
+                         f"預設 {DEFAULT_SOURCE}（有 USB 網路攝影機就用它，沒有就用 DroidCam）")
+    ap.add_argument("--reader", choices=("opencv", "mjpeg"), default="opencv",
+                    help="網路串流的讀取方式：opencv（預設）/ mjpeg（自己讀 HTTP，camera_check.py 建議時用）")
+    ap.add_argument("--backend", choices=("mediapipe", "yolo", "fusion"), default="mediapipe",
+                    help="手部關鍵點模型：mediapipe（預設，有 z）/ yolo（YOLO26-pose，2D）/ fusion（兩個結合）")
+    ap.add_argument("--yolo-weights", default=None, help="YOLO 手部權重（預設 models/yolo26n-hand.pt）")
+    ap.add_argument("--yolo-conf", type=float, default=0.45)
+    ap.add_argument("--yolo-imgsz", type=int, default=640)
+    ap.add_argument("--host", default=proto.CMD_HOST, help="Isaac Sim 所在電腦的 IP")
+    ap.add_argument("--port", type=int, default=proto.CMD_PORT)
+    ap.add_argument("--width", type=int, default=1280)
+    ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--no-mirror", action="store_true", help="不要左右鏡像（相機在使用者背後時）")
+    ap.add_argument("--assign", choices=("track", "side", "label"), default="track",
+                    help="左右手分配：track 延續追蹤（預設）/ side 畫面左右半邊 / label 模型標籤（只有 MediaPipe 有）")
+    ap.add_argument("--grip-mode", choices=("fingers", "simple"), default="fingers",
+                    help="夾爪：fingers = 拇指 / 食指 / 中指分別控制三爪（預設）/ simple = 握拳夾、張開放")
+    ap.add_argument("--two-hand", action="store_true",
+                    help="雙手模式：左手握拳時右手才帶動手臂（預設是單手：右手在畫面裡就跟著動）")
+    ap.add_argument("--arm-mode", choices=("rate", "position"), default=None,
+                    help="手臂控制：rate 搖桿（手離起點越遠移得越快，回到起點就停）/ position 位置對應；預設 rate")
+    ap.add_argument("--no-home-zone", action="store_true",
+                    help="手回到畫面後不用先放回預設位置（右手 = 右邊中間、左手 = 左邊中間），一進畫面就生效")
+    ap.add_argument("--gain", type=float, default=None, help="左右 / 上下的位置倍率（手移 1 cm -> 手臂移幾 cm），預設 0.7")
+    ap.add_argument("--gain-depth", type=float, default=None, help="前後的位置倍率，預設 0.7")
+    ap.add_argument("--depth-invert", action="store_true", help="手往後拉（遠離鏡頭）= 手臂往前")
+    ap.add_argument("--hfov", type=float, default=None, help="相機水平視角（度），預設 70")
+    ap.add_argument("--palm-cm", type=float, default=None, help="手腕到中指根部的長度 (cm)，預設 9")
+    ap.add_argument("--mode", choices=("play", "pro"), default=None,
+                    help="畫面模式：play 遊玩（只留必要的提示）/ pro 專業（全部數據 + 參數面板）；預設沿用上次的")
+    ap.add_argument("--font", default=None, help="中文字型路徑（預設自動找 Noto Sans CJK）")
+    return ap.parse_args()
+
+
+def build_config(args, tuning=None):
+    cfg = MapperConfig(assign=args.assign, depth_invert=args.depth_invert, grip_mode=args.grip_mode,
+                       clutch_mode="left_fist" if args.two_hand else "one_hand",
+                       # 滑鼠模式的「手」就在滑鼠的位置，沒有進出畫面的問題
+                       home_zone=not (args.no_home_zone or args.source == "mouse"))
+    if tuning is not None:
+        tuning.apply_local(cfg)             # 專業模式調過的值；下面命令列有指定的話以命令列為準
+    if args.arm_mode is not None:
+        cfg.arm_mode = args.arm_mode
+    if args.gain is not None:
+        cfg.gain_xy = args.gain
+    if args.gain_depth is not None:
+        cfg.gain_depth = args.gain_depth
+    if args.hfov is not None:
+        cfg.hfov_deg = args.hfov
+    if args.palm_cm is not None:
+        cfg.palm_m = args.palm_cm / 100.0
+    if args.backend == "yolo" and cfg.assign == "label":
+        print("[設定] YOLO 沒有左右手標籤，--assign label 改用 track")
+        cfg.assign = "track"
+    return cfg
+
+
+class MouseHands:
+    """--source mouse：沒有相機時用滑鼠模擬雙手（有 z，走跟 MediaPipe 一樣的 3D 路徑）
+    滑鼠位置 = 右手位置；滾輪 或 [ / ] = 手靠近 / 遠離鏡頭（手掌變大 / 變小）
+    按住左鍵 = 右手握起來（夾爪閉合）
+    按住右鍵 = 左手握拳（離合）；右鍵 + Shift = 左手比食指（視角，不太好操作，主要測離合）"""
+
+    def __init__(self, w, h):
+        self.w, self.h = w, h
+        self.pos = None
+        self.scale = h * 0.14
+        self.curl = 0.0
+        self.grab = False
+        self.clutch = False
+        self.camera = False
+        cv2.setMouseCallback(WINDOW, self._on_mouse)
+
+    def _on_mouse(self, event, x, y, flags, param):
+        if event == cv2.EVENT_MOUSEMOVE:
+            self.pos = (x, y)
+        elif event == cv2.EVENT_LBUTTONDOWN:
+            self.grab = True
+        elif event == cv2.EVENT_LBUTTONUP:
+            self.grab = False
+        elif event == cv2.EVENT_RBUTTONDOWN:
+            self.camera = bool(flags & cv2.EVENT_FLAG_SHIFTKEY)
+            self.clutch = not self.camera
+        elif event == cv2.EVENT_RBUTTONUP:
+            self.clutch = self.camera = False
+        elif event == cv2.EVENT_MOUSEWHEEL:
+            self.zoom(1 if flags > 0 else -1)
+
+    def zoom(self, d):
+        self.scale = float(np.clip(self.scale * (1.06 ** d), self.h * 0.06, self.h * 0.30))
+
+    def frame(self):
+        img = np.full((self.h, self.w, 3), 40, np.uint8)
+        cv2.putText(img, "MOUSE TEST MODE", (self.w // 2 - 170, self.h // 2 + 120),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, (90, 90, 90), 2, cv2.LINE_AA)
+        return img
+
+    def hands(self, dt):
+        self.curl = float(np.clip(self.curl + (1 if self.grab else -1) * dt * 2.0, 0.0, 1.0))
+        out = []
+        if self.pos is not None and 0 < self.pos[0] < self.w - 1 and 0 < self.pos[1] < self.h - 1:
+            c = self.curl
+            out.append(hg.synthetic_hand(self.pos, self.scale, curl={"A": (80 * c, 150 * c), "B": (80 * c, 150 * c)},
+                                         thumb=(c, c),
+                                         others_curl=(80 * c, 150 * c), label="Right"))
+        lc = (self.w * 0.12, self.h * 0.55)
+        if self.camera and self.pos is not None:
+            lc = (self.w * 0.12 + (self.pos[0] / self.w - 0.5) * 200, self.h * 0.55 + (self.pos[1] / self.h - 0.5) * 200)
+        if self.clutch or self.camera:
+            fist = {"A": (85, 170) if self.clutch else (0, 0), "B": (85, 170)}
+            out.append(hg.synthetic_hand(lc, self.h * 0.10, curl=fist, others_curl=(85, 170), label="Left"))
+        return out
+
+
+class IsaacLink:
+    """UDP：送指令、收遙測（同一個 socket，非阻塞）"""
+
+    def __init__(self, host, port):
+        self.addr = (host, port)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setblocking(False)
+        self.seq = 0
+        self.sid = random.randrange(1, 2 ** 31)
+        self.telem, self.telem_t = None, -1e9
+        self._event, self._event_id, self._event_t = None, 0, -1e9
+
+    def fire(self, event):
+        self._event_id += 1
+        self._event, self._event_t = event, time.monotonic()
+        print(f"[指令] {event}")
+
+    def send(self, out, paused, params=None):
+        now = time.monotonic()
+        event = self._event if now - self._event_t < proto.EVENT_REPEAT_SEC else None
+        self.seq += 1
+        clutch = out.clutch and not paused
+        msg = proto.make_cmd(self.seq, self.sid, clutch, out.clutch_id, out.hand if clutch else np.zeros(3),
+                             None if paused else out.grip, 0.0 if paused else out.cam_orbit, 0.0 if paused else out.cam_zoom,
+                             paused, event, self._event_id, params=params)
+        try:
+            self.sock.sendto(proto.encode(msg), self.addr)
+        except OSError:
+            pass                                   # Isaac 還沒開時可能回 ECONNREFUSED，忽略
+
+    def poll(self):
+        while True:
+            try:
+                data, _ = self.sock.recvfrom(65535)
+            except (BlockingIOError, ConnectionRefusedError, OSError):
+                break
+            msg = proto.decode(data)
+            if msg and msg.get("type") == "telem":
+                self.telem, self.telem_t = msg, time.monotonic()
+
+    @property
+    def connected(self):
+        return time.monotonic() - self.telem_t < 1.0
+
+
+def main():
+    args = parse_args()
+    tuning = Tuning()
+    if args.mode is not None:
+        tuning.mode = args.mode
+    cfg = build_config(args, tuning)
+    mirror = not args.no_mirror
+    calibration = Calibration.load()
+    print(f"[校正] {'使用 ' + CALIB_PATH if calibration.source != 'default' else '使用預設範圍（按 K 校正自己的手）'}")
+
+    cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(WINDOW, args.width, args.height)
+
+    mouse = cam = tracker = None
+    backend_name = "滑鼠模擬"
+    if args.source == "mouse":
+        mouse = MouseHands(args.width, args.height)
+    else:
+        from camera_source import CameraSource
+        from hand_tracker import create_tracker
+        tracker = create_tracker(args.backend, args.yolo_weights, args.yolo_conf, args.yolo_imgsz,
+                                 max_hands=cfg.max_hands)
+        backend_name = tracker.name
+        cam = CameraSource(args.source, args.width, args.height, reader=args.reader).start()
+    kind = "3d" if (mouse is not None or tracker.has_z) else "2d"
+    try:
+        cv2.setWindowTitle(WINDOW, f"{WINDOW} - {backend_name}")
+    except cv2.error:
+        pass
+
+    from hud import Hud
+    hud = Hud(cfg, font_path=args.font)
+    mapper = GestureMapper(cfg, calibration)
+
+    clicks = []                 # 滑鼠點到的 HUD 按鈕（下一圈處理）
+
+    def on_mouse(event, x, y, flags, param):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            action = hud.hit(x, y)
+            if action is not None:
+                clicks.append(action)
+                return
+        if mouse is not None:               # 滑鼠模式：其他的滑鼠動作 = 假手
+            mouse._on_mouse(event, x, y, flags, param)
+
+    cv2.setMouseCallback(WINDOW, on_mouse)
+    link = IsaacLink(args.host, args.port)
+    print(f"[UDP] 指令送往 {args.host}:{args.port}　後端 {backend_name}")
+
+    paused = False
+    last_fid, last_frame_t, last_send_t, last_loop_t = -1, time.monotonic(), 0.0, time.monotonic()
+    out = ControlOutput()
+    prev_clutch = False
+    fps, fps_t, fps_n = 0.0, time.monotonic(), 0
+    last_score = None
+    flash, flash_until = None, 0.0
+    notice, notice_until = None, 0.0
+    frame = None
+    shown_shape = None          # 目前視窗裡那張圖的大小（切換模式時圖的寬度會變，視窗跟著調）
+    stalled = False
+    stall_gaps = []             # 這次使用期間每一次卡頓的長度（秒）
+    session_t0 = time.monotonic()
+    calib = None
+    infer_ms = 0.0
+    recorder = VideoRecorder()
+
+    try:
+        while True:
+            now = time.monotonic()
+            dt, last_loop_t = now - last_loop_t, now
+            new_frame = False
+            if mouse is not None:
+                frame = mouse.frame()
+                hands = mouse.hands(dt)
+                new_frame = True
+                time.sleep(1.0 / 60)
+            else:
+                fid, raw = cam.read()
+                if fid != last_fid:
+                    gap = now - last_frame_t
+                    if last_fid >= 0 and gap > CAMERA_PAUSE_SEC:
+                        stall_gaps.append(gap)
+                        if gap > 0.6 and not stalled:
+                            notice, notice_until = f"相機剛剛卡了 {gap:.1f} 秒（手臂那段時間停住）", now + 2.0
+                    last_fid, last_frame_t = fid, now
+                    recorder.write(raw, now, fid)           # 錄的是原始畫面（還沒鏡像、沒有 HUD）
+                    frame = cv2.flip(raw, 1) if mirror else raw.copy()
+                    if frame.shape[0] < HUD_MIN_HEIGHT:
+                        k = HUD_MIN_HEIGHT / frame.shape[0]
+                        frame = cv2.resize(frame, (int(round(frame.shape[1] * k)), HUD_MIN_HEIGHT),
+                                           interpolation=cv2.INTER_LINEAR)
+                    t0 = time.perf_counter()
+                    hands = tracker.process(frame)
+                    infer_ms = 0.9 * infer_ms + 0.1 * (time.perf_counter() - t0) * 1000
+                    new_frame = True
+
+            if new_frame:
+                if stalled:
+                    print("[相機] 畫面恢復")
+                    stalled = False
+                h, w = frame.shape[:2]
+                out = mapper.update(hands, w, h, now)
+                if calib is not None:
+                    calib.update(mapper.right_hand, now)
+                    if calib.done:
+                        print(f"[校正] {calib.message}")
+                        for line in calib.report:
+                            print(line)
+                        if calib.cal.source == "calibrated":
+                            calibration.save()
+                            print(f"[校正] 已存到 {CALIB_PATH}")
+                        notice, notice_until = calib.message, now + 3.0
+                        calib = None
+                if out.event == "home" and not paused:
+                    link.fire(proto.EVENT_HOME)
+                if prev_clutch and not out.clutch:
+                    r = mapper.right
+                    if cfg.clutch_mode == "one_hand":
+                        reason = "右手不在畫面"
+                    else:
+                        reason = "左手放開" if not (mapper.left.present and mapper.left.mode == LEFT_CLUTCH) else \
+                            ("右手不在畫面" if not r.present else "右手位置跳動，重新定錨")
+                    print(f"[離合] 放開：{reason}")
+                elif out.clutch and not prev_clutch:
+                    print(f"[離合] 握住 #{out.clutch_id}，手臂開始跟隨右手")
+                prev_clutch = out.clutch
+            elif now - last_frame_t > CAMERA_STALE_SEC and out.clutch:
+                print(f"[相機] {now - last_frame_t:.1f} 秒沒有新畫面，放開離合")
+                stalled = True
+                mapper.reset_clutch()
+                out.clutch = False
+                prev_clutch = False
+
+            for action in clicks:                           # HUD 按鈕
+                if action[0] == "mode":
+                    tuning.set_mode(action[1])
+                elif action[0] == "param":
+                    new = tuning.adjust(action[1], action[2], cfg, mapper, link.telem if link.connected else None)
+                    if new is not None:
+                        print(f"[參數] {action[1]} = {new if isinstance(new, str) else f'{new:g}'}")
+                elif action[0] == "reset":
+                    tuning.reset(cfg, MapperConfig(), mapper, link.telem if link.connected else None)
+                    print("[參數] 全部恢復預設值")
+            clicks.clear()
+
+            if new_frame or now - last_send_t >= SEND_PERIOD:
+                link.send(out, paused or calib is not None, tuning.isaac_params())
+                last_send_t = now
+            link.poll()
+
+            if new_frame:
+                game = (link.telem or {}).get("game") or {}
+                score = game.get("score")
+                if last_score is not None and score is not None and score > last_score:
+                    flash, flash_until = f"+{score - last_score} 放進目標區！", now + 1.2
+                last_score = score
+                fps_n += 1
+                if now - fps_t >= 0.5:
+                    fps, fps_t, fps_n = fps_n / (now - fps_t), now, 0
+                info = {
+                    "fps": fps, "paused": paused, "isaac_ok": link.connected,
+                    "backend": backend_name + (f" {infer_ms:.0f} ms" if tracker is not None else ""),
+                    "telem": link.telem if link.connected else None,
+                    "flash": flash if now < flash_until else None,
+                    "notice": notice if now < notice_until else None,
+                    "camera_error": cam.last_error if cam is not None else None,
+                    "calib": None if calib is None else {"progress": calib.progress(now),
+                                                         "instruction": calib.instruction,
+                                                         "warning": calib.warning,
+                                                         "total": len(calib.STEPS)},
+                    "rec": recorder.elapsed(now) if recorder.active else None,
+                    "mode": tuning.mode,
+                    "params": tuning.rows(cfg, link.telem if link.connected else None)
+                    if tuning.mode == MODE_PRO else None,
+                }
+                shown = hud.draw(frame, mapper, out, info)
+                if shown.shape != shown_shape:              # 第一幀 / 切換模式：視窗照圖的比例調整
+                    shown_shape = shown.shape               # （640x480 是 4:3，不要被拉成 16:9）
+                    cv2.resizeWindow(WINDOW, int(args.height * shown.shape[1] / shown.shape[0]), args.height)
+                cv2.imshow(WINDOW, shown)
+
+            key = cv2.waitKey(1 if new_frame else 3) & 0xFF
+            if key in (ord("q"), 27):
+                break
+            if key == ord(" "):
+                paused = not paused
+                print("[狀態] 暫停" if paused else "[狀態] 繼續")
+            elif key == ord("h"):
+                link.fire(proto.EVENT_HOME)
+            elif key == ord("r"):
+                link.fire(proto.EVENT_RESET_GAME)
+            elif key == ord("c"):
+                link.fire(proto.EVENT_RESET_CAMERA)
+            elif key == ord("o"):
+                mapper.open_gripper()
+                print("[夾爪] 張開")
+            elif key == ord("g"):
+                locked = mapper.toggle_grip_lock()
+                print(f"[夾爪] {'鎖定（手指動作不影響夾爪）' if locked else '解鎖，跟著手指'}")
+            elif key in (ord("-"), ord("="), ord("+")):
+                gx, gz = mapper.scale_gain(0.8 if key == ord("-") else 1.25)
+                tuning.sync_local(cfg)
+                print(f"[敏感度] 手臂倍率 左右上下 ×{gx:.2f}、前後 ×{gz:.2f}")
+                notice, notice_until = f"手臂倍率 ×{gx:.2f}", now + 1.5
+            elif key == ord("v"):
+                if mouse is not None:
+                    print("[錄影] 滑鼠模式沒有相機畫面可以錄")
+                elif recorder.active:
+                    recorder.stop()
+                    notice, notice_until = "錄影已存檔（路徑見終端機）", now + 3.0
+                else:
+                    recorder.start(now)
+            elif key == ord("p"):
+                print(f"[狀態] {'專業' if tuning.toggle_mode() == MODE_PRO else '遊玩'}模式")
+            elif key == ord("k"):
+                if calib is None:
+                    calib = CalibrationSession(calibration, kind)
+                    print(f"[校正] 開始（{kind}）：{calib.instruction}")
+                else:
+                    calib = None
+                    print("[校正] 取消")
+            elif key in (ord("["), ord("]")) and mouse is not None:
+                mouse.zoom(1 if key == ord("]") else -1)
+            elif key == ord("m") and mouse is None:
+                mirror = not mirror
+                print(f"[狀態] 鏡像 {'開' if mirror else '關'}")
+            if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                break
+    finally:
+        # 離開前送幾個「放開離合」封包，讓手臂馬上停（夾爪維持原狀，不會把東西摔掉）
+        recorder.stop()
+        if cam is not None:
+            g = np.array(stall_gaps) if stall_gaps else np.zeros(0)
+            used = time.monotonic() - session_t0
+            print(f"[相機] 這次使用 {used:.0f} 秒：卡 >{CAMERA_PAUSE_SEC}s {len(g)} 次、>0.6s {int((g > 0.6).sum())} 次、"
+                  f">{CAMERA_STALE_SEC}s（放開離合）{int((g > CAMERA_STALE_SEC).sum())} 次"
+                  + (f"，最長 {g.max():.1f} 秒，卡住時間共 {g.sum() / max(used, 1e-6) * 100:.0f}%" if len(g) else "")
+                  + ("　→ 常卡的話跑 python camera_check.py 找原因" if (g > 0.6).sum() >= 3 else ""))
+        mapper.reset_clutch()
+        stop = ControlOutput(clutch=False, clutch_id=mapper.clutch_id)
+        for _ in range(3):
+            link.send(stop, paused=True)
+        if cam is not None:
+            cam.stop()
+        if tracker is not None:
+            tracker.close()
+        cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# OS / editor cruft
+.DS_Store
+*.swp
+
+# Isaac Sim / Kit logs and caches
+*.log
+kit_*.log
+
+# mm_class 手部追蹤模型（第一次執行自動下載）
+python/mm_class/models/
+
+# mm_yolo：模型權重 / 訓練紀錄 / 個人手部校正檔（都是執行時產生）
+python/mm_yolo/models/
+python/mm_yolo/runs/
+python/mm_yolo/calib/
+python/mm_yolo/recordings/

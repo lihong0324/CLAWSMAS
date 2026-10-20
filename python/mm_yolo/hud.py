@@ -1,0 +1,644 @@
+# ============================================================
+# 相機畫面上的 HUD（OpenCV 畫圖形 + PIL 畫中文字），配色沿用 mm_class 的莫蘭迪色系
+#
+#   左上：離合狀態（左手握拳 = 手臂跟隨）+ 左手視角搖桿（比食指時出現在手的位置）
+#   右手：骨架 + 手掌深度圈（圈越大 = 手越近）；離合時從起點畫一條線到手掌
+#   預設位置圓圈：手離開畫面再回來，要先放回圓圈（右手 = 右邊中間、左手 = 左邊中間）才重新生效
+#   右下：手臂位移（左右 / 上下 / 前後，cm）+ 深度計（手到鏡頭的距離）
+#   左下：夾爪三爪（C 拇指 / A 食指 / B 中指）的根部 / 末節彎曲度 + 平行 <-> 對稱
+#   右上：俯視小地圖（工作空間、桌面、目標區、物體、末端）+ 高度計
+#   上方：後端 / 連線 / fps / 分數；中央：校正指示、回原位蓄力環、提示
+#
+# 兩種模式（左上角的按鈕或按 P 切換）：
+#   遊玩模式：只留玩的時候需要的東西（手的骨架、預設位置圓圈、手臂狀態、分數、提示）
+#   專業模式：上面全部的數據，畫面右邊多一欄參數面板，用滑鼠按 − / ＋ 調整
+# 按鈕是畫在圖上的：draw() 每次重建 self.buttons，滑鼠點下去用 hit(x, y) 查是哪一個
+# ============================================================
+
+import math
+import os
+from collections import OrderedDict
+
+import cv2
+import numpy as np
+
+from gesture_logic import LEFT_CAMERA, LEFT_CLUTCH
+from hand_geometry import HAND_CONNECTIONS, focal_px
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:          # 沒有 Pillow 就退回 OpenCV 英文字
+    Image = None
+
+
+def _hex(h):
+    """'#RRGGBB' -> OpenCV 的 BGR"""
+    h = h.lstrip("#")
+    return int(h[4:6], 16), int(h[2:4], 16), int(h[0:2], 16)
+
+
+# ---- 莫蘭迪色系（跟 mm_class 同一組）----
+IVORY = _hex("#EDE6DA")       # 一般文字
+STONE = _hex("#A9A39A")       # 次要文字 / 未啟用
+SAGE = _hex("#A7B59C")        # 手臂 / 離合
+ROSE = _hex("#C9A39E")        # 夾爪
+MIST = _hex("#94A9B8")        # 視角 / 深度
+SAND = _hex("#D8C4A2")        # 分數 / 物體
+MAUVE = _hex("#B3A1B5")       # 回原位 / 校正
+CLAY = _hex("#C08A84")        # 警告
+BLUE = _hex("#5AA9E6")        # 左手的預設位置圓圈
+BG = _hex("#3B3836")          # 面板底色
+BTN = _hex("#5C5651")         # 按鈕
+BTN_ON = _hex("#7D8F74")      # 選中的按鈕
+SHADE = _hex("#2A2725")       # 文字描邊
+
+# (封包裡的手指通道, 手指, 實際控制的夾爪)：食指 = B 爪、中指 = A 爪（mm_yolo_isaac_control.py 的 MY_JAW_JOINTS）
+JAW_LABELS = (("C", "拇指", "C 爪"), ("A", "食指", "B 爪"), ("B", "中指", "A 爪"))
+
+_FONT_DIR = "/usr/share/fonts/opentype/noto"
+# 相機畫面的背景很花（人、燈、家具），細字看不清楚：內文用 Medium、標題用 Bold，整體再放大 TEXT_SCALE 倍
+FONT_LIGHT = (os.path.join(_FONT_DIR, "NotoSansCJK-Medium.ttc"), 3)      # ttc 索引 3 = 繁體中文
+FONT_REGULAR = (os.path.join(_FONT_DIR, "NotoSansCJK-Bold.ttc"), 3)
+TEXT_SCALE = 1.05
+PANEL_ALPHA = 0.78            # 面板底色的不透明度（原本 0.55，亮的背景會透上來）
+SIDE_W = 380                  # 專業模式右邊參數欄的寬度（畫面高 720 時的像素）
+_FALLBACKS = [
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 3),
+    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 3),
+    ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
+]
+
+
+class TextRenderer:
+    """把文字渲染成 BGRA 小圖快取起來，之後只做 alpha 貼圖（每幀重新用 PIL 畫整張圖太慢）"""
+
+    def __init__(self, font_path=None, cache_size=1000):
+        self._fonts, self._cache, self._cache_size, self._paths = {}, OrderedDict(), cache_size, {}
+        if Image is not None:
+            for weight, (path, idx) in (("light", FONT_LIGHT), ("regular", FONT_REGULAR)):
+                cands = [(font_path, 3)] if font_path else [(path, idx)] + _FALLBACKS
+                for p, i in cands:
+                    if p and os.path.isfile(p):
+                        self._paths[weight] = (p, i)
+                        break
+        self.cjk = bool(self._paths)
+        if not self.cjk:
+            print("[HUD] 找不到中文字型（或沒裝 Pillow），文字改用英文 / 問號顯示")
+
+    def _font(self, size, weight):
+        key = (size, weight)
+        if key not in self._fonts:
+            path, idx = self._paths.get(weight) or next(iter(self._paths.values()))
+            self._fonts[key] = ImageFont.truetype(path, size, index=idx)
+        return self._fonts[key]
+
+    def _render(self, text, size, color, weight):
+        key = (text, size, color, weight)
+        patch = self._cache.get(key)
+        if patch is not None:
+            self._cache.move_to_end(key)
+            return patch
+        font = self._font(size, weight)
+        l, t, r, b = font.getbbox(text)
+        pad = 3
+        img = Image.new("RGBA", (max(r - l, 1) + 2 * pad, max(b - t, 1) + 2 * pad), (0, 0, 0, 0))
+        ImageDraw.Draw(img).text((pad - l, pad - t), text, font=font,
+                                 fill=(color[2], color[1], color[0], 255),
+                                 stroke_width=max(2, size // 9),
+                                 stroke_fill=(SHADE[2], SHADE[1], SHADE[0], 255))
+        patch = np.array(img)[:, :, [2, 1, 0, 3]]
+        self._cache[key] = patch
+        if len(self._cache) > self._cache_size:
+            self._cache.popitem(last=False)
+        return patch
+
+    def size(self, text, size, weight="light"):
+        size = max(int(size * TEXT_SCALE), 10)
+        return self._size_px(text, size, weight)
+
+    def _size_px(self, text, size, weight):
+        if not self.cjk:
+            (w, h), _ = cv2.getTextSize(_ascii(text), cv2.FONT_HERSHEY_SIMPLEX, size / 32.0, 1)
+            return w, h
+        p = self._render(text, size, IVORY, weight)
+        return p.shape[1], p.shape[0]
+
+    def put(self, img, text, org, size=20, color=IVORY, anchor="lt", weight="light"):
+        """anchor：第一個字元 l/c/r 水平、第二個 t/m/b 垂直"""
+        size = max(int(size * TEXT_SCALE), 10)
+        tw, th = self._size_px(text, size, weight)
+        x, y = int(org[0]), int(org[1])
+        x -= {"l": 0, "c": tw // 2, "r": tw}[anchor[0]]
+        y -= {"t": 0, "m": th // 2, "b": th}[anchor[1]]
+        if not self.cjk:
+            cv2.putText(img, _ascii(text), (x, y + th), cv2.FONT_HERSHEY_SIMPLEX, size / 32.0, SHADE, 3, cv2.LINE_AA)
+            cv2.putText(img, _ascii(text), (x, y + th), cv2.FONT_HERSHEY_SIMPLEX, size / 32.0, color, 1, cv2.LINE_AA)
+            return
+        _blit(img, self._render(text, size, color, weight), x, y)
+
+
+def _ascii(text):
+    return text.encode("ascii", "replace").decode()
+
+
+def _blit(img, patch, x, y):
+    H, W = img.shape[:2]
+    ph, pw = patch.shape[:2]
+    x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + pw, W), min(y + ph, H)
+    if x0 >= x1 or y0 >= y1:
+        return
+    p = patch[y0 - y:y1 - y, x0 - x:x1 - x]
+    a = p[:, :, 3:4].astype(np.float32) / 255.0
+    roi = img[y0:y1, x0:x1]
+    roi[:] = (p[:, :, :3] * a + roi * (1.0 - a)).astype(np.uint8)
+
+
+def _pt(p):
+    return int(round(p[0])), int(round(p[1]))
+
+
+def _arrow_tri(center, direction, size):
+    d = np.asarray(direction, dtype=float)
+    n = np.array([-d[1], d[0]])
+    c = np.asarray(center, dtype=float)
+    pts = [c + d * size, c - d * size * 0.6 + n * size * 0.75, c - d * size * 0.6 - n * size * 0.75]
+    return np.array([_pt(p) for p in pts], dtype=np.int32)
+
+
+class Hud:
+    def __init__(self, mapper_cfg, font_path=None):
+        self.cfg = mapper_cfg
+        self.text = TextRenderer(font_path)
+        self.buttons = []               # [(x0, y0, x1, y1, action)]：這一幀畫出來的按鈕
+
+    def hit(self, x, y):
+        """滑鼠點在哪個按鈕上；沒點到回傳 None"""
+        for x0, y0, x1, y1, action in self.buttons:
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return action
+        return None
+
+    def _button(self, img, rect, label, action, s, on=False, enabled=True, size=15):
+        x0, y0, x1, y1 = rect
+        cv2.rectangle(img, (x0, y0), (x1, y1), BTN_ON if on else BTN, -1, cv2.LINE_AA)
+        cv2.rectangle(img, (x0, y0), (x1, y1), IVORY if on else STONE, max(1, int(1.5 * s)), cv2.LINE_AA)
+        self.text.put(img, label, ((x0 + x1) // 2, (y0 + y1) // 2), size * s, IVORY if enabled else STONE, "cm",
+                      weight="regular")
+        if enabled:
+            self.buttons.append((x0, y0, x1, y1, action))
+
+    # ------------------------------------------------------------------
+    def draw(self, frame, mapper, out, info):
+        """畫在 frame 上；專業模式回傳加了右邊參數欄的新畫面（左邊相機畫面的座標不變）"""
+        h, w = frame.shape[:2]
+        s = h / 720.0
+        telem = info.get("telem")
+        pro = info.get("mode", "pro") == "pro"
+        self.buttons = []
+
+        overlay = frame.copy()
+        cv2.rectangle(overlay, (0, 0), (w, int(46 * s)), BG, -1)
+        cv2.rectangle(overlay, (0, h - int(36 * s)), (w, h), BG, -1)
+        rects = [self._clutch_rect(w, h, s, pro)]
+        if pro:
+            rects += [self._grip_rect(w, h, s), self._arm_rect(w, h, s)]
+        for rect in rects:
+            cv2.rectangle(overlay, rect[:2], rect[2:], BG, -1)
+        if telem and pro:
+            x0, y0, x1, y1 = self._minimap_rect(w, h, s)
+            cv2.rectangle(overlay, (x0 - int(10 * s), y0 - int(28 * s)), (x1 + int(50 * s), y1 + int(44 * s)), BG, -1)
+        cv2.addWeighted(overlay, PANEL_ALPHA, frame, 1.0 - PANEL_ALPHA, 0, dst=frame)
+
+        r, l = mapper.right, mapper.left
+        self._draw_home_zones(frame, mapper, w, h, s)
+        if l.landmarks is not None:
+            col = SAGE if l.mode == LEFT_CLUTCH else (MIST if l.mode == LEFT_CAMERA else STONE)
+            self._draw_skeleton(frame, l.landmarks, col, s)
+        if r.landmarks is not None:
+            self._draw_skeleton(frame, r.landmarks, SAGE if out.clutch else IVORY, s)
+            if self.cfg.arm_mode == "rate":
+                self._draw_arm_stick(frame, mapper, out, w, h, s)
+            elif pro:
+                self._draw_right_marker(frame, mapper, out, w, h, s)
+        self._draw_camera_stick(frame, mapper, s)
+        self._draw_clutch(frame, mapper, out, w, h, s, pro)
+        if pro:
+            self._draw_grip(frame, mapper, out, info, w, h, s)
+            self._draw_arm(frame, mapper, out, info, w, h, s)
+        self._draw_top_bar(frame, info, w, h, s, pro)
+        self._draw_bottom_bar(frame, info, w, h, s, pro)
+        if telem and pro:
+            self._draw_minimap(frame, telem, self._minimap_rect(w, h, s), s)
+        self._draw_center_messages(frame, out, info, w, h, s)
+        if not pro:
+            return frame
+        side = int(SIDE_W * s)
+        canvas = np.empty((h, w + side, 3), np.uint8)
+        canvas[:, :w] = frame
+        canvas[:, w:] = BG
+        self._draw_params(canvas, info, w, side, h, s)
+        return canvas
+
+    # ---- 參數面板（專業模式，畫面右邊多出來的一欄）------------------------
+    def _draw_params(self, img, info, x0, side, h, s):
+        pad = int(18 * s)
+        cv2.line(img, (x0, 0), (x0, h), SHADE, max(1, int(2 * s)))
+        self.text.put(img, "參數調整", (x0 + pad, int(26 * s)), 22 * s, IVORY, "lm", weight="regular")
+        self.text.put(img, "用滑鼠按 − / ＋，自動存檔", (x0 + pad, int(58 * s)), 13 * s, STONE, "lm")
+        rows = info.get("params") or []
+        row_h = int(64 * s)
+        bw, bh = int(46 * s), int(30 * s)
+        y = int(84 * s)
+        for key, label, value, enabled in rows:
+            self.text.put(img, label, (x0 + pad, y + int(12 * s)), 15 * s, IVORY if enabled else STONE, "lm")
+            by = y + int(26 * s)
+            self._button(img, (x0 + pad, by, x0 + pad + bw, by + bh), "−", ("param", key, -1), s, enabled=enabled, size=20)
+            self._button(img, (x0 + side - pad - bw, by, x0 + side - pad, by + bh), "＋", ("param", key, 1), s,
+                         enabled=enabled, size=20)
+            self.text.put(img, value, (x0 + side // 2, by + bh // 2), 20 * s, SAND if enabled else STONE, "cm",
+                          weight="regular")
+            y += row_h
+        y += int(6 * s)
+        self._button(img, (x0 + pad, y, x0 + side - pad, y + bh), "全部恢復預設值", ("reset",), s)
+        if not info.get("isaac_ok"):
+            self.text.put(img, "Isaac 還沒連線：灰色的要連線後才能調", (x0 + pad, y + bh + int(22 * s)), 12 * s, CLAY, "lm")
+
+    # ------------------------------------------------------------------
+    def _draw_skeleton(self, img, lm, color, s):
+        for a, b in HAND_CONNECTIONS:
+            cv2.line(img, _pt(lm[a]), _pt(lm[b]), color, max(1, int(2 * s)), cv2.LINE_AA)
+        for i, p in enumerate(lm):
+            c = ROSE if i in (4, 8, 12) else IVORY       # 控制夾爪的三個指尖
+            cv2.circle(img, _pt(p), max(2, int((5 if i in (4, 8, 12) else 3) * s)), c, -1, cv2.LINE_AA)
+
+    def _draw_home_zones(self, img, mapper, w, h, s):
+        """還沒回到預設位置的手：畫出要放回去的圓圈（右手一定畫；左手在畫面裡才畫，單手操作時不用管它）"""
+        if not self.cfg.home_zone:
+            return
+        r, l = mapper.right, mapper.left
+        for side, show, palm, label, col, dwell in (
+                ("right", not r.ready, r.palm_px if r.present else None, "右手放這裡", SAND, r.dwell),
+                ("left", l.present and not l.ready, l.palm, "左手放這裡", BLUE, l.dwell)):
+            if not show:
+                continue
+            center, radius = mapper.home_px(side, w, h)
+            if dwell > 0:                                    # 手在圓圈裡：停一下，外圈跑滿就開始
+                cv2.ellipse(img, _pt(center), (int(radius + 10 * s), int(radius + 10 * s)), -90, 0, 360 * dwell,
+                            col, max(4, int(8 * s)), cv2.LINE_AA)
+            cv2.circle(img, _pt(center), int(radius), SHADE, max(4, int(7 * s)), cv2.LINE_AA)     # 深色外框，亮背景也看得到
+            cv2.circle(img, _pt(center), int(radius), col, max(2, int(4 * s)), cv2.LINE_AA)
+            cv2.drawMarker(img, _pt(center), col, cv2.MARKER_CROSS, int(22 * s), max(2, int(3 * s)), cv2.LINE_AA)
+            self.text.put(img, label, (center[0], center[1] - radius - 20 * s), 22 * s, col, "cm", weight="regular")
+            if palm is not None and dwell <= 0:              # 手在畫面裡、還沒到圓圈：畫一條線指過去
+                cv2.arrowedLine(img, _pt(palm), _pt(center), col, max(2, int(3 * s)), cv2.LINE_AA, tipLength=0.08)
+
+    def _draw_right_marker(self, img, mapper, out, w, h, s):
+        """手掌中心 + 深度圈；離合時畫起點與連線"""
+        r = mapper.right
+        if r.palm_px is None:
+            return
+        col = SAGE if out.clutch else STONE
+        rad = max(int(r.palm_size * 0.55), 8)
+        cv2.circle(img, _pt(r.palm_px), rad, col, max(1, int(2 * s)), cv2.LINE_AA)
+        cv2.circle(img, _pt(r.palm_px), max(3, int(5 * s)), col, -1, cv2.LINE_AA)
+        if out.clutch and mapper.anchor is not None:
+            f = focal_px(w, self.cfg.hfov_deg)
+            a = mapper.anchor
+            ap = np.array([a[0] * f / a[2] + w / 2, a[1] * f / a[2] + h / 2])
+            cv2.line(img, _pt(ap), _pt(r.palm_px), SAGE, max(1, int(2 * s)), cv2.LINE_AA)
+            cv2.drawMarker(img, _pt(ap), STONE, cv2.MARKER_CROSS, int(18 * s), max(1, int(2 * s)), cv2.LINE_AA)
+            # 起點那一刻的手掌大小（虛線感：細圈）對照現在的大小 = 前後推了多少
+            a_rad = max(int(f * self.cfg.palm_m / a[2] * 0.55), 8)
+            cv2.circle(img, _pt(ap), a_rad, STONE, 1, cv2.LINE_AA)
+
+    def _draw_arm_stick(self, img, mapper, out, w, h, s):
+        """搖桿模式：起點的死區圈 + 推到底的圈，手掌連一條線過去；圈外越遠手臂越快"""
+        r = mapper.right
+        if not out.clutch or mapper.anchor is None or r.palm_px is None:
+            return
+        f = focal_px(w, self.cfg.hfov_deg)
+        a = mapper.anchor
+        k = f / a[2]                                        # 起點那個距離上，1 m = 幾像素
+        c = np.array([a[0] * k + w / 2, a[1] * k + h / 2])
+        dead, full = int(self.cfg.rate_deadzone_m * k), int(self.cfg.rate_full_m * k)
+        moving = bool(np.any(np.abs(out.arm_vel) > 1e-6))
+        cv2.circle(img, _pt(c), full, SHADE, max(3, int(5 * s)), cv2.LINE_AA)
+        cv2.circle(img, _pt(c), full, SAGE, max(1, int(2 * s)), cv2.LINE_AA)
+        cv2.circle(img, _pt(c), dead, IVORY, max(1, int(2 * s)), cv2.LINE_AA)
+        cv2.drawMarker(img, _pt(c), IVORY, cv2.MARKER_CROSS, int(16 * s), max(1, int(2 * s)), cv2.LINE_AA)
+        cv2.line(img, _pt(c), _pt(r.palm_px), SAGE if moving else STONE, max(2, int(4 * s)), cv2.LINE_AA)
+        cv2.circle(img, _pt(r.palm_px), int(12 * s), SAGE if moving else STONE, -1, cv2.LINE_AA)
+        # 前後：手比起點近 / 遠，在手掌旁邊標出來（手掌大小推的深度，看不出來的話靠這個）
+        fwd = out.arm_vel[2]
+        if abs(fwd) > 1e-6:
+            self.text.put(img, "往前" if fwd > 0 else "往後", (r.palm_px[0], r.palm_px[1] + 34 * s), 16 * s, SAGE, "cm",
+                          weight="regular")
+        if not moving:
+            self.text.put(img, "停", (c[0], c[1] - dead - 16 * s), 15 * s, IVORY, "cm")
+
+    def _draw_camera_stick(self, img, mapper, s):
+        l = mapper.left
+        if l.mode != LEFT_CAMERA or l.center is None:
+            return
+        R = int(self.cfg.cam_radius * img.shape[0])
+        c = l.center
+        cv2.circle(img, _pt(c), R, MIST, max(1, int(2 * s)), cv2.LINE_AA)
+        cv2.circle(img, _pt(c), int(R * self.cfg.cam_deadzone), STONE, 1, cv2.LINE_AA)
+        knob = c + np.array([l.raw[0], -l.raw[1]]) * R
+        cv2.line(img, _pt(c), _pt(knob), MIST, max(2, int(3 * s)), cv2.LINE_AA)
+        cv2.circle(img, _pt(knob), int(14 * s), MIST, -1, cv2.LINE_AA)
+        for label, d in (("放大", (0, -1)), ("縮小", (0, 1)), ("左繞", (-1, 0)), ("右繞", (1, 0))):
+            self.text.put(img, label, c + np.array(d) * (R + 22 * s), 16 * s, IVORY, "cm")
+
+    # ---- 離合 ----------------------------------------------------------
+    def _clutch_rect(self, w, h, s, pro=True):
+        return int(12 * s), int(58 * s), int(400 * s), int((176 if pro else 148) * s)
+
+    def _draw_clutch(self, img, mapper, out, w, h, s, pro=True):
+        x0, y0, x1, y1 = self._clutch_rect(w, h, s, pro)
+        l = mapper.left
+        one_hand = self.cfg.clutch_mode == "one_hand"
+        zone = self.cfg.home_zone
+        if out.clutch and one_hand and self.cfg.arm_mode == "rate":
+            title, col, sub = "手臂跟著右手（搖桿）", SAGE, "手離中心越遠移得越快，回到中間就停"
+        elif out.clutch and one_hand:
+            title, col, sub = "手臂跟著右手", SAGE, ("右手移出畫面 = 停住，放回圓圈重新開始" if zone else
+                                                  "右手移出畫面 = 停住，放回來重新開始")
+        elif one_hand and not (l.present and l.mode == LEFT_CAMERA):
+            title, col, sub = "手臂停住", STONE, ("把右手放到右邊的圓圈，手臂就會跟著動" if zone else
+                                                "把右手放進畫面，手臂就會跟著動")
+        elif out.clutch:
+            title, col, sub = "手臂跟隨中", SAGE, "左手張開 = 停住（可以把右手移回中間）"
+        elif out.waiting_right:
+            title, col, sub = "左手握著，找不到右手", CLAY, "右手放進畫面"
+        elif l.present and l.mode == LEFT_CAMERA:
+            title, col, sub = "調整視角", MIST, "左右 = 環繞　上下 = 放大縮小"
+        else:
+            title, col, sub = "手臂停住", STONE, "左手握拳 = 開始跟隨　比食指 = 轉視角"
+        cv2.circle(img, (x0 + int(26 * s), y0 + int(30 * s)), int(13 * s), col, -1 if out.clutch else max(1, int(2 * s)),
+                   cv2.LINE_AA)
+        self.text.put(img, title, (x0 + int(50 * s), y0 + int(30 * s)), 22 * s, col, "lm", weight="regular")
+        self.text.put(img, sub, (x0 + int(14 * s), y0 + int(66 * s)), 15 * s, IVORY, "lm")
+        lock = "夾爪鎖定中 (G)" if mapper.grip_locked else ""
+        if pro:
+            state = "左手 " + ({"clutch": "握拳", "camera": "食指", "idle": "張開"}[l.mode] if l.present else "不在畫面")
+            lock = state + ("　" + lock if lock else "")
+        if lock:
+            self.text.put(img, lock, (x0 + int(14 * s), y1 - int(18 * s)), 14 * s,
+                          CLAY if mapper.grip_locked else STONE, "lm")
+
+    # ---- 夾爪 ----------------------------------------------------------
+    def _grip_rect(self, w, h, s):
+        return int(12 * s), h - int(250 * s), int(340 * s), h - int(46 * s)
+
+    def _draw_grip(self, img, mapper, out, info, w, h, s):
+        x0, y0, x1, y1 = self._grip_rect(w, h, s)
+        r = mapper.right
+        telem = info.get("telem") or {}
+        meas = telem.get("grip_meas") or {}
+        title = "夾爪 · 握拳 = 夾" if self.cfg.grip_mode == "simple" else "夾爪"
+        self.text.put(img, title, (x0 + int(14 * s), y0 + int(18 * s)), 18 * s, ROSE, "lm", weight="regular")
+        if self.cfg.grip_mode != "simple":
+            self.text.put(img, "每指：根部 | 末節", (x1 - int(12 * s), y0 + int(18 * s)), 13 * s, STONE, "rm")
+        bar_h = int(96 * s)
+        base_y = y0 + int(46 * s) + bar_h
+        col_w = (x1 - x0 - int(28 * s)) / 3
+        for k, (jaw, finger, jaw_name) in enumerate(JAW_LABELS):
+            cx = x0 + int(14 * s) + col_w * (k + 0.5)
+            g = r.grip.get(jaw, np.zeros(2))
+            for b, (val, bw_off) in enumerate(((g[0], -1), (g[1], 1))):
+                bx = int(cx + bw_off * 12 * s)
+                bw = int(9 * s)
+                cv2.rectangle(img, (bx - bw, base_y - bar_h), (bx + bw, base_y), STONE, 1, cv2.LINE_AA)
+                fill = int(np.clip(val, 0, 1) * bar_h)
+                if fill > 0:
+                    cv2.rectangle(img, (bx - bw + 2, base_y - fill), (bx + bw - 2, base_y - 1),
+                                  ROSE if b == 0 else _hex("#D9B8B3"), -1)
+            if jaw in meas:                                   # 夾爪實際根部彎曲（Isaac 回傳）：小三角
+                my = base_y - int(np.clip(meas[jaw], 0, 1) * bar_h)
+                cv2.fillPoly(img, [_arrow_tri((cx - 30 * s, my), (1, 0), 6 * s)], IVORY, cv2.LINE_AA)
+            self.text.put(img, finger, (cx, base_y + int(18 * s)), 16 * s, IVORY, "cm")
+            self.text.put(img, jaw_name, (cx, base_y + int(42 * s)), 13 * s, STONE, "cm")
+
+    # ---- 手臂位移 / 深度 -------------------------------------------------
+    def _arm_rect(self, w, h, s):
+        return w - int(392 * s), h - int(218 * s), w - int(12 * s), h - int(46 * s)
+
+    def _draw_arm(self, img, mapper, out, info, w, h, s):
+        x0, y0, x1, y1 = self._arm_rect(w, h, s)
+        r = mapper.right
+        col = SAGE if out.clutch else STONE
+        rate = self.cfg.arm_mode == "rate"
+        self.text.put(img, "手臂速度" if rate else "手臂位移", (x0 + int(14 * s), y0 + int(18 * s)), 18 * s, col, "lm",
+                      weight="regular")
+        if rate:
+            note = f"最快 {self.cfg.rate_speed * 100:.0f} cm/s"
+        else:
+            gx_, gz_ = self.cfg.gain_xy, self.cfg.gain_depth
+            note = "倍率 " + (f"×{gx_:.2f}" if abs(gx_ - gz_) < 1e-6 else f"×{gx_:.2f} / ×{gz_:.2f}") + " (- / =)"
+        self.text.put(img, note, (x1 - int(60 * s), y0 + int(18 * s)), 13 * s, IVORY, "rm")
+        rng = self.cfg.rate_speed if rate else 0.30          # 長條滿格 = 最快速度 / ±30 cm
+        vals = out.arm_vel if rate else out.hand
+        unit = "cm/s" if rate else "cm"
+        bx0, bx1 = x0 + int(70 * s), x1 - int(140 * s)
+        bc = (bx0 + bx1) // 2
+        for i, (name, v) in enumerate((("左右", vals[0]), ("上下", vals[1]), ("前後", vals[2]))):
+            y = y0 + int((54 + 34 * i) * s)
+            self.text.put(img, name, (x0 + int(14 * s), y), 15 * s, IVORY, "lm")
+            cv2.line(img, (bx0, y), (bx1, y), STONE, 1, cv2.LINE_AA)
+            cv2.line(img, (bc, y - int(6 * s)), (bc, y + int(6 * s)), STONE, 1, cv2.LINE_AA)
+            vx = int(bc + np.clip(v / rng, -1, 1) * (bx1 - bc))
+            if out.clutch:
+                cv2.line(img, (bc, y), (vx, y), SAGE, max(3, int(6 * s)), cv2.LINE_AA)
+            self.text.put(img, f"{v * 100:+.0f} {unit}", (bx1 + int(10 * s), y), 14 * s, IVORY if out.clutch else STONE,
+                          "lm")
+        # 深度計：手到鏡頭的距離
+        gx = x1 - int(34 * s)
+        gy0, gy1 = y0 + int(42 * s), y1 - int(26 * s)
+        cv2.line(img, (gx, gy0), (gx, gy1), STONE, max(1, int(2 * s)), cv2.LINE_AA)
+        zmin, zmax = 0.2, 1.2
+
+        def zy(z):
+            return int(np.clip(gy1 - (z - zmin) / (zmax - zmin) * (gy1 - gy0), gy0, gy1))
+
+        if mapper.anchor is not None and out.clutch:
+            cv2.line(img, (gx - int(8 * s), zy(mapper.anchor[2])), (gx + int(8 * s), zy(mapper.anchor[2])), STONE, 1)
+        if r.pos_cam is not None and r.present:
+            cv2.fillPoly(img, [_arrow_tri((gx - 10 * s, zy(r.pos_cam[2])), (1, 0), 7 * s)], MIST, cv2.LINE_AA)
+            self.text.put(img, f"手離鏡頭 {r.pos_cam[2]:.2f} m", (gx - int(22 * s), y1 - int(14 * s)), 13 * s, MIST, "rm")
+        self.text.put(img, "近", (gx + int(10 * s), gy1), 12 * s, STONE, "lm")
+        self.text.put(img, "遠", (gx + int(10 * s), gy0), 12 * s, STONE, "lm")
+
+    # ---- 狀態列 ---------------------------------------------------------
+    def _draw_top_bar(self, img, info, w, h, s, pro=True):
+        y = int(23 * s)
+        # 模式切換：兩格按鈕，亮的那一格是目前的模式
+        x, bw, by0, by1 = int(12 * s), int(78 * s), int(7 * s), int(39 * s)
+        self._button(img, (x, by0, x + bw, by1), "遊玩", ("mode", "play"), s, on=not pro)
+        self._button(img, (x + bw, by0, x + 2 * bw, by1), "專業", ("mode", "pro"), s, on=pro)
+        x += 2 * bw + int(18 * s)
+        if pro:
+            backend = info.get("backend", "")
+            self.text.put(img, backend, (x, y), 16 * s, MAUVE, "lm", weight="regular")
+            x += self.text.size(backend, int(16 * s), "regular")[0] + int(22 * s)
+            ok = info.get("isaac_ok")
+            cv2.circle(img, (x, y), max(3, int(5 * s)), SAGE if ok else CLAY, -1, cv2.LINE_AA)
+            link = "Isaac 已連線" if ok else "等待 Isaac Sim"
+            self.text.put(img, link, (x + int(12 * s), y), 18 * s, SAGE if ok else CLAY, "lm")
+            x += int(12 * s) + self.text.size(link, int(18 * s))[0] + int(18 * s)
+            self.text.put(img, f"{info.get('fps', 0):.0f} fps", (x, y), 16 * s, STONE, "lm")
+            x += int(90 * s)
+        if info.get("rec") is not None:
+            secs = int(info["rec"])
+            cv2.circle(img, (x, y), max(4, int(7 * s)), _hex("#D9534F"), -1, cv2.LINE_AA)
+            self.text.put(img, f"錄影 {secs // 60}:{secs % 60:02d}（V 停止）", (x + int(14 * s), y), 16 * s, CLAY, "lm",
+                          weight="regular")
+        game = ((info.get("telem") or {}).get("game")) or {}
+        if game.get("state") == "playing":
+            secs = int(game.get("elapsed", 0.0))
+            self.text.put(img, f"{secs // 60}:{secs % 60:02d}", (w - int(18 * s), y), 22 * s, IVORY, "rm",
+                          weight="regular")
+            self.text.put(img, f"分數  {game.get('score', 0)}", (w - int(110 * s), y), 22 * s, SAND, "rm",
+                          weight="regular")
+            if game.get("held"):
+                self.text.put(img, f"夾著 {game['held']}", (w - int(240 * s), y), 16 * s, ROSE, "rm")
+
+    def _draw_bottom_bar(self, img, info, w, h, s, pro=True):
+        y = h - int(18 * s)
+        if pro:
+            hint = "空白 暫停　H 回原位　C 視角　R 重來　O 張開　G 鎖夾爪　K 校正　V 錄影　P 模式　Q 離開"
+            if w / s >= 1200:                                # 16:9 才放得下
+                hint += "　·　雙手張開舉高 = 回原位"
+        else:
+            hint = "H 回原位　R 重來　O 張開夾爪　空白 暫停　P 專業模式　Q 離開"
+        self.text.put(img, hint, (int(16 * s), y), 14 * s, IVORY, "lm")
+        telem = info.get("telem")
+        if telem and pro:
+            tcp = telem.get("tcp", [0, 0, 0])
+            edge = any(telem.get("limit", [False] * 3))
+            txt = ("到達邊界  " if edge else "末端 ") + f"{tcp[0]:.2f}, {tcp[1]:.2f}, {tcp[2]:.2f} m"
+            self.text.put(img, txt, (w - int(16 * s), y), 14 * s, CLAY if edge else STONE, "rm")
+
+    # ---- 小地圖 ---------------------------------------------------------
+    def _minimap_rect(self, w, h, s):
+        size = int(150 * s)
+        x1 = w - int(66 * s)
+        y0 = int(84 * s)
+        return x1 - size, y0, x1, y0 + size
+
+    def _draw_minimap(self, img, telem, rect, s):
+        """俯視圖：上 = 往前（遠離遊戲相機）、右 = 往右，跟著視角轉"""
+        x0, y0, x1, y1 = rect
+        yaw = math.radians(telem.get("yaw_deg", 0.0))
+        fwd = np.array([math.cos(yaw), math.sin(yaw)])
+        right = np.array([math.sin(yaw), -math.cos(yaw)])
+        wmin = np.asarray(telem.get("ws_min", [0.25, -0.45, 0.1]), dtype=float)
+        wmax = np.asarray(telem.get("ws_max", [0.75, 0.45, 0.7]), dtype=float)
+        ctr = (wmin[:2] + wmax[:2]) / 2
+        span = float(np.linalg.norm(wmax[:2] - wmin[:2])) * 1.25
+        size = x1 - x0
+
+        def to_px(p):
+            q = np.asarray(p[:2], dtype=float) - ctr
+            u = np.array([q @ right, q @ fwd]) / span
+            return int(x0 + (0.5 + u[0]) * size), int(y0 + (0.5 - u[1]) * size)
+
+        def poly(lo, hi, color, thick=1, fill=False):
+            pts = [to_px((a, b)) for a, b in ((lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1]))]
+            arr = np.array(pts, np.int32)
+            if fill:
+                cv2.fillPoly(img, [arr], color, cv2.LINE_AA)
+            else:
+                cv2.polylines(img, [arr], True, color, thick, cv2.LINE_AA)
+
+        self.text.put(img, "俯視", (x0, y0 - int(6 * s)), 14 * s, STONE, "lb")
+        poly(wmin, wmax, STONE)
+        game = telem.get("game") or {}
+        if game.get("table"):
+            t = game["table"]
+            poly(t[0], t[1], _hex("#55504B"), fill=True)
+        if game.get("goal"):
+            gx, gy, gh = game["goal"]
+            poly((gx - gh, gy - gh), (gx + gh, gy + gh), SAGE, max(1, int(2 * s)))
+        bx, by = to_px((0.0, 0.0))
+        if x0 <= bx <= x1 and y0 <= by <= y1:
+            cv2.circle(img, (bx, by), max(3, int(5 * s)), STONE, 1, cv2.LINE_AA)
+        cam_c = ((x0 + x1) // 2, y1 + int(12 * s))
+        cv2.fillPoly(img, [_arrow_tri(cam_c, (0, -1), 7 * s)], MIST, cv2.LINE_AA)
+        for ob in game.get("objects") or []:
+            col = ROSE if ob.get("name") == game.get("held") else SAND
+            cv2.circle(img, to_px(ob["pos"]), max(3, int(6 * s)), col, -1, cv2.LINE_AA)
+        if telem.get("target") is not None:
+            cv2.circle(img, to_px(telem["target"]), max(4, int(7 * s)), SAGE, 1, cv2.LINE_AA)
+        tcp = telem.get("tcp")
+        if tcp is not None:
+            cv2.circle(img, to_px(tcp), max(3, int(5 * s)), IVORY, -1, cv2.LINE_AA)
+
+        gx = x1 + int(26 * s)
+        cv2.line(img, (gx, y0), (gx, y1), STONE, max(1, int(2 * s)), cv2.LINE_AA)
+        zlo, zhi = 0.0, wmax[2]
+
+        def z_px(z):
+            return int(np.clip(y1 - (z - zlo) / max(zhi - zlo, 1e-6) * (y1 - y0), y0, y1))
+
+        if game.get("table_z") is not None:
+            cv2.line(img, (gx - int(8 * s), z_px(game["table_z"])), (gx + int(8 * s), z_px(game["table_z"])),
+                     _hex("#55504B"), max(2, int(4 * s)))
+        if tcp is not None:
+            cv2.fillPoly(img, [_arrow_tri((gx - 11 * s, z_px(tcp[2])), (1, 0), 7 * s)], IVORY, cv2.LINE_AA)
+        self.text.put(img, "高度", (gx, y0 - int(6 * s)), 14 * s, STONE, "cb")
+        cam = telem.get("cam") or {}
+        if cam:
+            self.text.put(img, f"視角 {cam.get('azim', 0):.0f}° · {cam.get('dist', 0):.1f} m",
+                          ((x0 + x1) // 2 + int(20 * s), y1 + int(34 * s)), 14 * s, STONE, "cm")
+
+    # ---- 中央訊息 -------------------------------------------------------
+    def _draw_center_messages(self, img, out, info, w, h, s):
+        c = (w // 2, h // 2)
+        calib = info.get("calib")
+        if calib is not None:
+            step, phase, prog = calib["progress"]
+            R = int(60 * s)
+            col = MAUVE if phase == "prep" else SAGE
+            cv2.circle(img, c, R, STONE, max(1, int(2 * s)), cv2.LINE_AA)
+            cv2.ellipse(img, c, (R, R), -90, 0, 360 * prog, col, max(3, int(6 * s)), cv2.LINE_AA)
+            self.text.put(img, f"{step + 1}/{calib.get('total', 2)}", c, 26 * s, col, "cm", weight="regular")
+            self.text.put(img, calib["instruction"], (c[0], c[1] + R + int(30 * s)), 24 * s, IVORY, "cm",
+                          weight="regular")
+            self.text.put(img, "準備..." if phase == "prep" else "量測中，保持不動",
+                          (c[0], c[1] + R + int(62 * s)), 18 * s, col, "cm")
+            if calib.get("warning"):
+                self.text.put(img, calib["warning"], (c[0], c[1] - R - int(26 * s)), 20 * s, CLAY, "cm",
+                              weight="regular")
+            return
+        telem = info.get("telem") or {}
+        grab = None
+        if telem.get("attached") or (telem.get("game") or {}).get("held"):      # held = 沒靠輔助、真的用手指夾起來
+            grab = ("夾住了！張開手就放下", SAGE)
+        elif telem.get("assist_block"):
+            grab = ("沒夾好：手張開再夾一次", CLAY)
+        elif telem.get("grab_ready"):
+            grab = ("可以夾了：握拳！", SAND)
+        elif telem.get("grab_above"):
+            grab = ("再往下一點，套住物體才能夾", IVORY)
+        if grab:
+            self.text.put(img, grab[0], (c[0], h - int(280 * s)), 26 * s, grab[1], "cm", weight="regular")
+        if out.home_progress > 0:
+            R = int(54 * s)
+            cv2.circle(img, c, R, STONE, max(1, int(2 * s)), cv2.LINE_AA)
+            cv2.ellipse(img, c, (R, R), -90, 0, 360 * out.home_progress, MAUVE, max(3, int(6 * s)), cv2.LINE_AA)
+            self.text.put(img, "回原位", c, 22 * s, MAUVE, "cm", weight="regular")
+
+        msg = None
+        if info.get("paused"):
+            msg, col = "暫停中　按空白鍵繼續", MAUVE
+        elif info.get("camera_error"):
+            msg, col = info["camera_error"], CLAY
+        elif not info.get("isaac_ok"):
+            msg, col = "等待 Isaac Sim 端啟動 mm_yolo_isaac_control.py", CLAY
+        elif info.get("notice"):
+            msg, col = info["notice"], MAUVE
+        if msg:
+            self.text.put(img, msg, (c[0], int(206 * s)), 24 * s, col, "cm", weight="regular")   # 在左上離合框下方
+        if info.get("flash"):
+            self.text.put(img, info["flash"], (c[0], int(250 * s)), 28 * s, SAND, "cm", weight="regular")

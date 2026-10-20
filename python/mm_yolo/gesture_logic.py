@@ -1,0 +1,768 @@
+# ============================================================
+# 手勢 -> 控制數值的純邏輯（只依賴 numpy + hand_geometry，不碰相機 / 模型 / OpenCV，可離線測試）
+#
+# 右手 = 手臂位置 + 夾爪（一直在追蹤）
+#   手臂有兩種控制方式（arm_mode）：
+#     rate（預設，搖桿）：手離起點（回到預設位置那一刻的位置）越遠，手臂往那個方向移得越快；回到起點附近就停。
+#                         手移出畫面、手臂停在下面，放回圓圈後往上推就會一直往上，不用一次一次「搬」回來
+#     position（位置對應）：手移多少、手臂就移多少（倍率 gain，預設 0.7，有防抖死區）
+#     左右 = 畫面左右、上下 = 畫面上下、前後 = 手靠近 / 遠離鏡頭
+#     （深度：用手掌在畫面上的大小推算手到鏡頭的距離）
+#     「前」= 手往鏡頭推 = 手臂往畫面裡走（遊戲相機的視角方向），跟 mm_class 一樣跟著視角轉
+#   手指彎曲 -> 夾爪跟著彎（不受離合影響，左手張開時也照樣跟）
+#     大拇指 -> C 爪、食指 -> B 爪、中指 -> A 爪（A/B 爪固定在三指 120° 對稱）
+#     （程式 / 封包裡的 "A"、"B" 是食指、中指兩個通道，實際接到哪一爪由 Isaac 端的 MY_JAW_JOINTS 決定）
+#     每根手指兩段：根部彎曲 -> 該爪的 _2 關節、中段 + 末段彎曲 -> 該爪的 _3 關節
+#   右手追丟：手臂停住、夾爪維持最後姿態（夾著的東西不會掉）
+#
+# 預設位置：手離開畫面再回來，要先放回「預設位置」才重新生效——右手 = 畫面右邊中間、左手 = 左邊中間
+#   （手是從畫面邊緣進來的，一進畫面就起算的話起點永遠在邊緣，那個方向就沒有空間可以移動）
+#
+# 左手 = 離合 + 視角
+#   ✊ 握拳       離合：握著的時候右手才會帶動手臂；放開時手臂停住，右手可以移回中間再握
+#   ☝ 只伸食指   視角：以比出食指那一刻的位置為中心，左右 = 環繞、上下 = 放大縮小（速度）
+#   🖐 張開       不動作
+#
+# 雙手張開舉高 home_hold_sec 秒 = 手臂回原位
+#
+# 座標：已左右鏡像的畫面像素（x 右、y 下）。測試：python -m pytest tests/test_mm_yolo_logic.py -q
+# ============================================================
+
+import json
+import math
+import os
+from dataclasses import dataclass, field
+
+import numpy as np
+
+import hand_geometry as hg
+from hand_geometry import JAWS, Hand
+
+POSE_OPEN = "open"
+POSE_FIST = "fist"
+POSE_POINT = "point"
+POSE_OTHER = "other"
+
+LEFT_IDLE = "idle"
+LEFT_CLUTCH = "clutch"
+LEFT_CAMERA = "camera"
+
+_FINGER_TIPS = ((8, 6), (12, 10), (16, 14), (20, 18))   # (指尖, 第二指節) 食指/中指/無名指/小指
+
+
+# ------------------------------------------------------------
+# 手形（左手離合 / 視角、回原位手勢用；只看 2D，兩種後端都適用）
+# ------------------------------------------------------------
+def extended_fingers(lm, ratio=1.15):
+    """(食指, 中指, 無名指, 小指) 是否伸直：指尖離手腕比第二指節離手腕遠 ratio 倍以上"""
+    p = np.asarray(lm, dtype=float)[:, :2]
+    w = p[hg.WRIST]
+    return tuple(bool(np.linalg.norm(p[tip] - w) > ratio * np.linalg.norm(p[pip] - w))
+                 for tip, pip in _FINGER_TIPS)
+
+
+def classify_pose(lm):
+    idx, mid, ring, pinky = extended_fingers(lm)
+    n = idx + mid + ring + pinky
+    if n >= 3:
+        return POSE_OPEN
+    if idx and not (mid or ring or pinky):
+        return POSE_POINT
+    if n == 0:
+        return POSE_FIST
+    return POSE_OTHER
+
+
+class PoseDebouncer:
+    """連續 frames 幀都判斷成同一個手形才切換，避免在邊界上一直跳"""
+
+    def __init__(self, frames=3, initial=POSE_OPEN):
+        self.frames = max(1, int(frames))
+        self.reset(initial)
+
+    def reset(self, state=POSE_OPEN):
+        self.state, self._cand, self._count = state, state, 0
+
+    def update(self, pose):
+        if pose == self.state:
+            self._cand, self._count = pose, 0
+        elif pose == self._cand:
+            self._count += 1
+            if self._count >= self.frames:
+                self.state, self._count = pose, 0
+        else:
+            self._cand, self._count = pose, 1
+            if self.frames <= 1:
+                self.state, self._count = pose, 0
+        return self.state
+
+
+class OneEuroFilter:
+    """One Euro filter（Casiez 2012）：靜止時強力平滑去抖，快速移動時降低延遲"""
+
+    def __init__(self, min_cutoff=1.0, beta=0.02, d_cutoff=1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self.reset()
+
+    def reset(self):
+        self._x = self._dx = self._t = None
+
+    @staticmethod
+    def _alpha(cutoff, dt):
+        tau = 1.0 / (2.0 * math.pi * cutoff)
+        return 1.0 / (1.0 + tau / dt)
+
+    def __call__(self, x, t):
+        x = np.asarray(x, dtype=float)
+        if self._x is None:
+            self._x, self._dx, self._t = x, np.zeros_like(x), t
+            return x
+        dt = max(t - self._t, 1e-3)
+        self._t = t
+        dx = (x - self._x) / dt
+        a_d = self._alpha(self.d_cutoff, dt)
+        self._dx = a_d * dx + (1 - a_d) * self._dx
+        cutoff = self.min_cutoff + self.beta * float(np.linalg.norm(self._dx))
+        a = self._alpha(cutoff, dt)
+        self._x = a * x + (1 - a) * self._x
+        return self._x
+
+
+def _edges(v, edge):
+    """0~1 的兩端各留 edge 的死區再拉伸回 0~1"""
+    return np.clip((np.asarray(v, dtype=float) - edge) / max(1.0 - 2.0 * edge, 1e-6), 0.0, 1.0)
+
+
+def shape_radial(vec, deadzone, expo):
+    """二維搖桿：用向量長度做死區，方向不變"""
+    vec = np.asarray(vec, dtype=float)
+    m = float(np.linalg.norm(vec))
+    if m <= deadzone:
+        return np.zeros(2)
+    out_m = ((min(m, 1.0) - deadzone) / (1.0 - deadzone)) ** expo
+    return vec / m * out_m
+
+
+# ------------------------------------------------------------
+# 校正（每個人的手不一樣：張開 / 握拳時的角度、手掌寬長比）
+# ------------------------------------------------------------
+CALIB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calib", "hand_calib.json")
+
+
+@dataclass
+class Calibration:
+    ranges: dict = field(default_factory=lambda: json.loads(json.dumps(hg.DEFAULT_RANGES)))
+    breadth_ratio: dict = field(default_factory=lambda: {"3d": 0.70, "2d": 0.70})
+    source: str = "default"
+
+    def finger_range(self, kind, jaw):
+        return self.ranges[kind][jaw]
+
+    def to_json(self):
+        return {"ranges": self.ranges, "breadth_ratio": self.breadth_ratio}
+
+    def save(self, path=CALIB_PATH):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(self.to_json(), f, indent=2, ensure_ascii=False)
+
+    @classmethod
+    def load(cls, path=CALIB_PATH):
+        cal = cls()
+        if not os.path.isfile(path):
+            return cal
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            for kind in ("3d", "2d"):
+                for key, rng in (data.get("ranges", {}).get(kind) or {}).items():
+                    if key in cal.ranges[kind]:
+                        cal.ranges[kind][key] = rng
+                if kind in data.get("breadth_ratio", {}):
+                    cal.breadth_ratio[kind] = float(data["breadth_ratio"][kind])
+            cal.source = path
+        except (OSError, ValueError, TypeError) as e:
+            print(f"[校正] 讀取 {path} 失敗（{e}），使用預設值")
+        return cal
+
+
+class CalibrationSession:
+    """按 K 開始：依序擺兩個手勢，每個先準備 prep_sec 秒、再收集 capture_sec 秒的右手特徵（取中位數）
+    每一步結束時檢查手勢對不對（張開那步要看到四指伸直、握拳那步要看到四指彎起），不對就重來那一步；
+    結束後 report 列出每個特徵的量測值與是否採用，一個都沒採用就不存檔"""
+
+    EXPECT = {"open": POSE_OPEN, "fist": POSE_FIST}
+    MAX_RETRY = 2
+
+    STEPS = (
+        ("open", "右手張開，掌心朝鏡頭"),
+        ("fist", "右手握拳（大拇指往內包住）"),
+    )
+
+    def __init__(self, calibration, kind, prep_sec=1.5, capture_sec=2.0):
+        self.cal, self.kind = calibration, kind
+        self.prep_sec, self.capture_sec = prep_sec, capture_sec
+        self.step = 0
+        self.t0 = None
+        self.samples = {name: [] for name, _ in self.STEPS}
+        self.done = False
+        self.message = ""
+        self.warning = ""                       # 這一步重來的原因（HUD 顯示）
+        self.retries = 0
+        self.report = []                        # 結束後的逐項結果（終端機印）
+        self._poses = []
+
+    @property
+    def instruction(self):
+        return self.STEPS[min(self.step, len(self.STEPS) - 1)][1]
+
+    def progress(self, t):
+        """(第幾步, 階段 'prep' / 'capture', 0~1)"""
+        if self.t0 is None:
+            return self.step, "prep", 0.0
+        el = t - self.t0
+        if el < self.prep_sec:
+            return self.step, "prep", el / self.prep_sec
+        return self.step, "capture", min((el - self.prep_sec) / self.capture_sec, 1.0)
+
+    def update(self, hand, t):
+        if self.done:
+            return
+        if self.t0 is None:
+            self.t0 = t
+        el = t - self.t0
+        name = self.STEPS[self.step][0]
+        if el >= self.prep_sec and hand is not None and not hand.hold_grip:   # 結合時只有 YOLO 的幀不採樣
+            use_z = hand.has_z
+            L, B = hg.palm_axes(hand.landmarks, use_z)
+            feats = hg.finger_features(hand)
+            self.samples[name].append({
+                "feats": {j: list(feats[j]) for j in JAWS},
+                "ratio": B / max(L, 1e-6),
+            })
+            self._poses.append(classify_pose(hand.landmarks))
+        if el >= self.prep_sec + self.capture_sec:
+            n = len(self._poses)
+            ok_frac = self._poses.count(self.EXPECT[name]) / n if n else 0.0
+            self._poses = []
+            if (n < 5 or ok_frac < 0.6) and self.retries < self.MAX_RETRY:
+                self.retries += 1
+                self.samples[name] = []
+                what = "張開" if name == "open" else "握拳"
+                self.warning = (f"沒看到右手，再一次（第 {self.retries} 次重來）" if n < 5 else
+                                f"只有 {ok_frac * 100:.0f}% 的畫面判斷成{what}，再一次（第 {self.retries} 次重來）")
+                self.t0 = t
+                return
+            self.warning = ""
+            self.retries = 0
+            self.step += 1
+            self.t0 = t
+            if self.step >= len(self.STEPS):
+                self._finish()
+
+    def _median(self, name, getter):
+        vals = [getter(s) for s in self.samples[name]]
+        return float(np.median(vals)) if vals else None
+
+    def _finish(self):
+        self.done = True
+        notes = []
+        if min(len(v) for v in self.samples.values()) < 5:
+            self.message = "校正失敗：有某個步驟沒看到右手，維持原本的設定"
+            return
+        rng = self.cal.ranges[self.kind]
+        names = {"A": "食指", "B": "中指", "C": "拇指"}
+        parts = ("根部", "末節")
+        new_rng, accepted = {}, 0
+        for j in JAWS:
+            new = []
+            for k in range(2):
+                o = self._median("open", lambda s: s["feats"][j][k])
+                c = self._median("fist", lambda s: s["feats"][j][k])
+                old = rng[j][k]
+                label = f"{names[j]}{parts[k]}（{j}_{k + 2}）"
+                # 張開跟握拳差太少（或方向跟預設相反）= 這個特徵沒量到，維持原值
+                if (c - o) * (old[1] - old[0]) < 0:
+                    new.append(tuple(old))
+                    notes.append(label)
+                    self.report.append(f"  ✗ {label}：張開 {o:.2f} → 握拳 {c:.2f}，方向相反，維持原值 {old}")
+                elif abs(c - o) < 0.25 * abs(old[1] - old[0]):
+                    new.append(tuple(old))
+                    notes.append(label)
+                    self.report.append(f"  ✗ {label}：張開 {o:.2f} → 握拳 {c:.2f}，差異太小"
+                                       f"（至少要 {0.25 * abs(old[1] - old[0]):.2f}），維持原值 {old}")
+                else:
+                    new.append((o, c))
+                    accepted += 1
+                    self.report.append(f"  ✓ {label}：張開 {o:.2f} → 握拳 {c:.2f}")
+            new_rng[j] = tuple(new)
+        if accepted == 0:
+            self.message = "校正失敗：每根手指的張開 / 握拳都分不出來，沒有存檔（手勢做明顯一點再按 K）"
+            return
+        rng.update(new_rng)
+        self.cal.breadth_ratio[self.kind] = float(np.clip(self._median("open", lambda s: s["ratio"]), 0.4, 1.2))
+        self.cal.source = "calibrated"
+        self.message = (f"校正完成 {accepted}/6" + (f"（{len(notes)} 項維持原值，詳見終端機）" if notes else ""))
+
+
+# ------------------------------------------------------------
+# 設定 / 狀態 / 輸出
+# ------------------------------------------------------------
+@dataclass
+class MapperConfig:
+    hfov_deg: float = 70.0          # 相機水平視角（手機主鏡頭大多 65~75°）
+    palm_m: float = 0.09            # 手腕到中指根部的實際長度 (m)，只影響整體倍率
+    gain_xy: float = 0.7            # 手移 1 cm -> 手臂移 gain cm（左右 / 上下）；執行中按 - / = 調整
+    gain_depth: float = 0.7         # 前後（深度估計比較抖，可以單獨調）
+    gain_range: tuple = (0.2, 4.0)
+    # 防抖死區（手的位置，倍率之前）：位置變化小於這個值不輸出，手的自然顫動不會傳到手臂。
+    # 手掌大小推的深度比較抖，前後的死區給大一點
+    deadband_xy_m: float = 0.004
+    deadband_depth_m: float = 0.010
+    depth_invert: bool = False      # True：手往後拉（遠離鏡頭）= 手臂往前
+    assign: str = "track"           # track：延續上一幀的左右手（預設）；side：畫面右半 = 右手；label：模型的左右手標籤
+    max_hands: int = 3              # 模型最多找幾隻手（> 2：旁邊有別人的手時，自己的手不會被擠掉）
+    pose_frames: int = 3
+    lost_grace_sec: float = 0.3     # 手短暫偵測不到時沿用上一幀多久
+    jump_reanchor_m: float = 0.15   # 右手位置一幀跳超過這麼多（追錯手 / 誤偵測）-> 重新定錨，手臂不會跟著跳
+    kp_conf_min: float = 0.35       # YOLO：該指關鍵點信心值低於這個 -> 這一爪維持上一個值
+    grip_edge: float = 0.08         # 彎曲度兩端的死區：手張開一定是 0、握緊一定是 1（不會殘留一點點彎）
+    # 夾爪模式：fingers = 每根手指分別控制一爪（兩段關節）；simple = 只分「握拳 = 夾、張開 = 放」，三爪一起
+    # （給小朋友玩：手指半彎、不小心動到都不會讓夾爪半開半合）。simple 用食指 + 中指的彎曲度判斷，
+    # 中間留一段緩衝：>= simple_close 才夾、<= simple_open 才放
+    grip_mode: str = "fingers"
+    # 手臂什麼時候跟著右手：one_hand = 右手在畫面裡就跟（移出畫面再放回預設位置 = 重新起算）；
+    # left_fist = 左手握拳才跟（雙手離合，可以把右手移回中間繼續）
+    clutch_mode: str = "left_fist"
+    # 手臂控制方式：rate = 搖桿（手離起點越遠移得越快，回到起點附近就停）；position = 位置對應（手移多少就跟多少）
+    arm_mode: str = "rate"
+    rate_speed: float = 0.15        # 搖桿推到底時手臂的速度 (m/s)；Isaac 端 MY_MAX_SPEED 是上限
+    rate_full_m: float = 0.12       # 手離起點這麼遠 = 推到底 (m)
+    rate_deadzone_m: float = 0.025  # 左右上下的死區 (m)：手離起點這麼近，手臂不動
+    rate_deadzone_depth_m: float = 0.045   # 前後的死區（手掌大小推的深度比較抖）
+    rate_expo: float = 1.5          # > 1：剛推出死區時很慢，方便微調
+    simple_close: float = 0.55
+    simple_open: float = 0.30
+    # 預設位置（畫面寬 / 高的比例）：手不見之後再回來，手掌中心要先進到這個圓圈裡才重新生效
+    # （右手 = 手臂開始跟、左手 = 握拳 / 比食指開始有作用），起點就固定在右邊中間 / 左邊中間
+    home_zone: bool = True
+    home_right: tuple = (0.70, 0.50)
+    home_left: tuple = (0.30, 0.50)
+    home_radius: float = 0.16       # 圓圈半徑（畫面高的比例）
+    home_dwell_sec: float = 0.25    # 手掌要在圓圈裡停這麼久才算回到預設位置（只是路過不算）
+    # 延續追蹤的範圍（畫面寬的比例）：下一幀離上一幀位置超過這麼遠的手不是同一隻。畫面裡有第三隻手、
+    # 或正在控制的手不見時，別的手不能頂替它繼續控制手臂
+    track_gate: float = 0.18
+    pos_min_cutoff: float = 1.2
+    pos_beta: float = 0.02
+    size_min_cutoff: float = 0.6    # 手掌大小（深度）濾得比較重：1 像素誤差 ≈ 幾 mm 深度
+    size_beta: float = 0.01
+    grip_min_cutoff: float = 2.0
+    grip_beta: float = 0.3
+    cam_radius: float = 0.15        # 左手視角搖桿推到底的距離（畫面高的比例）
+    cam_deadzone: float = 0.2
+    cam_expo: float = 1.4
+    home_hold_sec: float = 1.5
+    home_raise_y: float = 0.30
+
+
+@dataclass
+class RightState:
+    present: bool = False
+    landmarks: np.ndarray = None
+    has_z: bool = False
+    pose: str = POSE_OPEN
+    palm_px: np.ndarray = None      # 平滑後的手掌中心（像素）
+    palm_size: float = 0.0          # 平滑後的手掌大小（像素）
+    pos_cam: np.ndarray = None      # 相機座標 (m)，經過防抖死區
+    pos_raw: np.ndarray = None      # 相機座標 (m)，死區之前
+    features: dict = None
+    grip: dict = field(default_factory=lambda: {j: np.zeros(2) for j in JAWS})
+    last_seen: float = -1e9
+    jumped: bool = False
+    grip_closed: bool = False       # simple 模式：目前是夾還是放
+    ready: bool = False             # 回到預設位置（右邊中間）了沒；手不見就重設
+    dwell: float = 0.0              # 在預設位置圓圈裡停留的進度 0~1（HUD 畫進度環）
+    dwell_t0: float = None
+
+
+@dataclass
+class LeftState:
+    present: bool = False
+    landmarks: np.ndarray = None
+    pose: str = POSE_OPEN
+    mode: str = LEFT_IDLE
+    palm: np.ndarray = None
+    center: np.ndarray = None
+    raw: np.ndarray = field(default_factory=lambda: np.zeros(2))
+    value: np.ndarray = field(default_factory=lambda: np.zeros(2))
+    last_seen: float = -1e9
+    ready: bool = False             # 回到預設位置（左邊中間）了沒；手不見就重設
+    dwell: float = 0.0
+    dwell_t0: float = None
+
+
+@dataclass
+class ControlOutput:
+    clutch: bool = False
+    clutch_id: int = 0
+    hand: np.ndarray = field(default_factory=lambda: np.zeros(3))   # (右, 上, 前) m，已乘增益（搖桿模式 = 速度的積分）
+    arm_vel: np.ndarray = field(default_factory=lambda: np.zeros(3))  # 搖桿模式：手臂速度 (右, 上, 前) m/s
+    grip: dict = None
+    cam_orbit: float = 0.0
+    cam_zoom: float = 0.0
+    waiting_right: bool = False     # 左手握著，但右手不在畫面裡
+    home_progress: float = 0.0
+    event: str = None
+
+
+# ------------------------------------------------------------
+# 左右手分配
+# ------------------------------------------------------------
+def _dedupe(hands, frame_w, frac=0.05):
+    """同一隻手被偵測成兩個結果（位置幾乎重疊）時只留分數高的那個。輸入要先照分數排序"""
+    keep, centers = [], []
+    for h in hands:
+        c = hg.palm_center(h.landmarks)
+        if all(np.linalg.norm(c - k) > frac * frame_w for k in centers):
+            keep.append(h)
+            centers.append(c)
+    return keep
+
+
+def assign_hands(hands, frame_w, mode="track", prev=None, anchors=None, gate=0.18):
+    """從畫面上所有的手（可以超過兩隻：旁邊的人、誤偵測）挑出右手 / 左手，回傳 {"right": Hand|None, "left": Hand|None}
+    track：prev 有位置的那一邊 = 正在追蹤的手，只接受離上一幀位置 gate × 畫面寬以內、最近的那一隻；
+           找不到就是 None（別的手不能頂替）。prev 沒有位置的那一邊從剩下的手裡挑：
+             有 anchors（預設位置）-> 離自己的預設位置比較近的手裡面，最靠近預設位置的那一隻
+             沒有 anchors          -> 在自己那半邊畫面的手裡面，分數最高的那一隻
+    side：不看歷史，畫面右半 = 右手。label：模型的左右手標籤（分不出來時退回上面的做法）。"""
+    out = {"right": None, "left": None}
+    hands = _dedupe(sorted(hands, key=lambda h: -h.score), frame_w)
+    if not hands:
+        return out
+    if mode == "label":
+        labels = [h.label for h in hands]
+        if len(hands) == 1 and labels[0] in ("Left", "Right"):
+            out[labels[0].lower()] = hands[0]
+            return out
+        if len(hands) == 2 and set(labels) == {"Left", "Right"}:
+            for h in hands:
+                out[h.label.lower()] = h
+            return out
+    palms = [hg.palm_center(h.landmarks) for h in hands]
+    prev = (prev or {}) if mode == "track" else {}
+    used = set()
+
+    # 1. 正在追蹤的手：延續上一幀（兩邊搶同一隻時，近的那一邊優先）
+    tracked = [side for side in ("right", "left") if prev.get(side) is not None]
+    near = sorted((float(np.linalg.norm(palms[i] - prev[side])), side, i)
+                  for side in tracked for i in range(len(hands)))
+    for d, side, i in near:
+        if d <= gate * frame_w and out[side] is None and i not in used:
+            out[side] = hands[i]
+            used.add(i)
+
+    # 2. 還沒有在追蹤的那一邊：從剩下的手裡挑（只挑在自己那一邊的手，別人的手不會被拿來湊數）
+    for side in ("right", "left"):
+        if side in tracked:
+            continue
+        other = "left" if side == "right" else "right"
+        best, best_key = None, None
+        for i in range(len(hands)):
+            if i in used:
+                continue
+            if anchors is not None:
+                d_own = float(np.linalg.norm(palms[i] - anchors[side]))
+                if d_own > float(np.linalg.norm(palms[i] - anchors[other])):
+                    continue
+                key = d_own
+            else:
+                if (palms[i][0] >= frame_w / 2) != (side == "right"):
+                    continue
+                key = -hands[i].score
+            if best is None or key < best_key:
+                best, best_key = i, key
+        if best is not None:
+            out[side] = hands[best]
+            used.add(best)
+    return out
+
+
+# ------------------------------------------------------------
+# 主邏輯
+# ------------------------------------------------------------
+class GestureMapper:
+    def __init__(self, cfg=None, calibration=None):
+        self.cfg = cfg or MapperConfig()
+        self.cal = calibration or Calibration()
+        self.right = RightState()
+        self.left = LeftState()
+        c = self.cfg
+        self._f_palm = OneEuroFilter(c.pos_min_cutoff, c.pos_beta)
+        self._f_size = OneEuroFilter(c.size_min_cutoff, c.size_beta)
+        self._f_grip = {j: OneEuroFilter(c.grip_min_cutoff, c.grip_beta) for j in JAWS}
+        self._f_left = OneEuroFilter(1.5, 0.01)
+        self._pose = {s: PoseDebouncer(c.pose_frames) for s in ("right", "left")}
+        self.clutch_on = False
+        self.clutch_id = 0
+        self.anchor = None
+        self.grip_locked = False
+        self.right_hand = None
+        self._home_t0 = None
+        self._home_fired = False
+        self._virtual = np.zeros(3)     # 搖桿模式：速度積分出來的位移（照位置對應的協定送給 Isaac）
+        self._virtual_id = None
+        self._t_prev = None
+
+    # ---- 外部操作（鍵盤）----
+    def open_gripper(self):
+        """夾爪張開（右手在畫面裡時下一幀又會跟著手指）"""
+        for j in JAWS:
+            self.right.grip[j] = np.zeros(2)
+            self._f_grip[j].reset()
+        self.right.grip_closed = False
+
+    def toggle_grip_lock(self):
+        self.grip_locked = not self.grip_locked
+        return self.grip_locked
+
+    def scale_gain(self, factor):
+        """倍率乘上 factor（左右上下、前後一起）。離合中改倍率會讓輸出跳一下，所以順便重新定錨"""
+        lo, hi = self.cfg.gain_range
+        self.cfg.gain_xy = float(np.clip(self.cfg.gain_xy * factor, lo, hi))
+        self.cfg.gain_depth = float(np.clip(self.cfg.gain_depth * factor, lo, hi))
+        if self.clutch_on and self.right.pos_cam is not None:
+            self.clutch_id += 1
+            self.anchor = self.right.pos_cam.copy()
+        return self.cfg.gain_xy, self.cfg.gain_depth
+
+    def set_gain(self, gain_xy=None, gain_depth=None):
+        """直接設定倍率（專業模式的參數面板用）。跟 scale_gain 一樣會重新定錨，手臂不會跳"""
+        lo, hi = self.cfg.gain_range
+        if gain_xy is not None:
+            self.cfg.gain_xy = float(np.clip(gain_xy, lo, hi))
+        if gain_depth is not None:
+            self.cfg.gain_depth = float(np.clip(gain_depth, lo, hi))
+        self.reanchor()
+
+    def reanchor(self):
+        """以手現在的位置當新的起點（換倍率 / 換控制方式時用，手臂不會跳）"""
+        if self.clutch_on and self.right.pos_cam is not None:
+            self.clutch_id += 1
+            self.anchor = self.right.pos_cam.copy()
+
+    def reset_clutch(self):
+        self.clutch_on = False
+
+    def home_px(self, side, w, h):
+        """(預設位置的像素座標, 圓圈半徑)"""
+        fx, fy = self.cfg.home_right if side == "right" else self.cfg.home_left
+        return np.array([fx * w, fy * h]), self.cfg.home_radius * h
+
+    def _update_ready(self, st, side, palm, w, h, t):
+        """手掌中心在預設位置的圓圈裡停滿 home_dwell_sec 才算回來（只是路過不算）"""
+        if st.ready:
+            return
+        if not self.cfg.home_zone:
+            st.ready = True
+            return
+        center, radius = self.home_px(side, w, h)
+        if np.linalg.norm(np.asarray(palm, dtype=float) - center) > radius:
+            st.dwell, st.dwell_t0 = 0.0, None
+            return
+        if st.dwell_t0 is None:
+            st.dwell_t0 = t
+        st.dwell = min((t - st.dwell_t0) / max(self.cfg.home_dwell_sec, 1e-6), 1.0)
+        if st.dwell >= 1.0:
+            st.ready = True
+
+    # ---- 右手 ----
+    def _update_right(self, hand, w, h, t):
+        st, c = self.right, self.cfg
+        st.jumped = False
+        if hand is None:
+            if st.present and t - st.last_seen <= c.lost_grace_sec:
+                return
+            if st.present:
+                self._f_palm.reset()
+                self._f_size.reset()
+                self._pose["right"].reset(POSE_OPEN)
+            st.present, st.landmarks, st.pos_raw, st.pos_cam = False, None, None, None
+            st.ready, st.dwell, st.dwell_t0 = False, 0.0, None
+            return
+
+        kind = "3d" if hand.has_z else "2d"
+        lm = hand.landmarks
+        pose_now = classify_pose(lm)
+        if not st.present:
+            self._pose["right"].reset(pose_now)
+        st.present, st.last_seen, st.landmarks, st.has_z = True, t, lm, hand.has_z
+        st.pose = self._pose["right"].update(pose_now)
+
+        size_raw = hg.palm_size_px(lm, use_z=hand.has_z, breadth_ratio=self.cal.breadth_ratio[kind])
+        palm_raw = hg.palm_center(lm)
+        if not st.ready and st.palm_px is not None and np.linalg.norm(palm_raw - st.palm_px) > c.track_gate * w:
+            self._f_palm.reset()                     # 還沒回到預設位置時換了一隻手：不要把兩隻手的位置平滑在一起
+            self._f_size.reset()
+            st.pos_raw = st.pos_cam = None
+            st.dwell, st.dwell_t0 = 0.0, None
+        st.palm_px = self._f_palm(palm_raw, t)
+        st.palm_size = float(self._f_size(size_raw, t))
+        self._update_ready(st, "right", st.palm_px, w, h, t)
+        pos = hg.hand_position_cam(st.palm_px, st.palm_size, w, h, c.hfov_deg, c.palm_m)
+        # 一幀跳太多（追錯手 / 誤偵測）-> 重新定錨，手臂不會跟著跳
+        if st.pos_raw is not None and np.linalg.norm(pos - st.pos_raw) > c.jump_reanchor_m:
+            st.jumped = True
+        st.pos_raw = pos
+        band = np.array([c.deadband_xy_m, c.deadband_xy_m, c.deadband_depth_m])
+        if st.pos_cam is None or st.jumped:
+            st.pos_cam = pos.copy()
+        else:
+            d = pos - st.pos_cam                     # 防抖死區：只有超出死區的部分才往前推
+            st.pos_cam = st.pos_cam + np.sign(d) * np.maximum(np.abs(d) - band, 0.0)
+
+        # 夾爪：每一爪 (根部, 末段)
+        feats = hg.finger_features(hand, None if hand.has_z else hg.palm_size_px(lm, False, self.cal.breadth_ratio["2d"]))
+        st.features = feats
+        if not self.grip_locked and not hand.hold_grip:     # 結合時只有 YOLO 的幀：夾爪維持上一幀
+            for j in JAWS:
+                if hand.kp_conf is not None and \
+                        float(np.min(hand.kp_conf[list(hg.FINGER_OF_JAW[j])])) < c.kp_conf_min:
+                    continue                         # 這根手指被擋住 / 看不清楚：維持上一個值
+                r2, r3 = self.cal.finger_range(kind, j)
+                v = _edges(np.array([hg.normalize(feats[j][0], r2), hg.normalize(feats[j][1], r3)]), c.grip_edge)
+                st.grip[j] = np.clip(self._f_grip[j](v, t), 0.0, 1.0)
+            if c.grip_mode == "simple":
+                self._simple_grip(st)
+
+    def _simple_grip(self, st):
+        """握拳 = 夾、張開 = 放（三爪一起）。用食指 + 中指的彎曲度，加上手形判斷，中間留緩衝避免來回跳"""
+        c = self.cfg
+        curl = float(np.mean([st.grip["A"], st.grip["B"]]))
+        if not st.grip_closed and (st.pose == POSE_FIST or curl >= c.simple_close):
+            st.grip_closed = True
+        elif st.grip_closed and (st.pose == POSE_OPEN or curl <= c.simple_open):
+            st.grip_closed = False
+        full = np.array([1.0, 0.5]) if st.grip_closed else np.zeros(2)
+        for j in JAWS:
+            st.grip[j] = full.copy()
+
+    # ---- 左手 ----
+    def _update_left(self, hand, w, h, t):
+        st, c = self.left, self.cfg
+        if hand is None:
+            if st.present and t - st.last_seen <= c.lost_grace_sec:
+                return
+            st.present, st.landmarks, st.mode, st.ready = False, None, LEFT_IDLE, False
+            st.dwell, st.dwell_t0 = 0.0, None
+            st.raw, st.value, st.center = np.zeros(2), np.zeros(2), None
+            self._f_left.reset()
+            self._pose["left"].reset(POSE_OPEN)
+            return
+        pose_now = classify_pose(hand.landmarks)
+        if not st.present:
+            self._pose["left"].reset(pose_now)
+        st.present, st.last_seen, st.landmarks = True, t, hand.landmarks
+        palm_raw = hg.palm_center(hand.landmarks)
+        if not st.ready and st.palm is not None and np.linalg.norm(palm_raw - st.palm) > c.track_gate * w:
+            self._f_left.reset()
+            st.dwell, st.dwell_t0 = 0.0, None
+        st.palm = self._f_left(palm_raw, t)
+        st.pose = self._pose["left"].update(pose_now)
+        self._update_ready(st, "left", st.palm, w, h, t)
+        prev_mode = st.mode
+        if not st.ready or st.pose == POSE_OPEN:     # 還沒回到預設位置：握拳 / 比食指都先不算
+            st.mode = LEFT_IDLE
+        elif st.pose == POSE_FIST:
+            st.mode = LEFT_CLUTCH
+        elif st.pose == POSE_POINT:
+            st.mode = LEFT_CAMERA
+        # POSE_OTHER：維持原本的模式（拳頭轉個角度不會突然放開離合）
+
+        if st.mode == LEFT_CAMERA:
+            if prev_mode != LEFT_CAMERA or st.center is None:
+                st.center = st.palm.copy()          # 比出食指那一刻的位置就是搖桿中心
+            off = (st.palm - st.center) / (c.cam_radius * h)
+            off = np.array([off[0], -off[1]])
+            m = float(np.linalg.norm(off))
+            st.raw = off / m if m > 1.0 else off
+            st.value = shape_radial(st.raw, c.cam_deadzone, c.cam_expo)
+        else:
+            st.center = None
+            st.raw, st.value = np.zeros(2), np.zeros(2)
+
+    # ---- 回原位 ----
+    def _update_home(self, t, h):
+        r, l = self.right, self.left
+        ok = (r.present and l.present and r.pose == POSE_OPEN and l.pose == POSE_OPEN
+              and r.palm_px is not None and l.palm is not None
+              and r.palm_px[1] < self.cfg.home_raise_y * h and l.palm[1] < self.cfg.home_raise_y * h)
+        if not ok:
+            self._home_t0, self._home_fired = None, False
+            return 0.0, None
+        if self._home_t0 is None:
+            self._home_t0 = t
+        prog = min((t - self._home_t0) / self.cfg.home_hold_sec, 1.0)
+        if prog >= 1.0 and not self._home_fired:
+            self._home_fired = True
+            return prog, "home"
+        return prog, None
+
+    def _prev_positions(self):
+        """正在追蹤（已經回到預設位置）的手上一幀的位置。還沒回到預設位置的那一邊不鎖定，
+        每一幀重新挑最靠近預設位置的手——旁邊有別人的手也不會卡住位置"""
+        r, l = self.right, self.left
+        return {"right": r.palm_px if r.present and r.ready else None,
+                "left": l.palm if l.present and l.ready else None}
+
+    def rate_offset(self, d):
+        """手相對起點的位移 d（相機座標 m）-> 搖桿量 (右, 上, 前)，每軸 -1~1（已扣死區、套曲線）"""
+        c = self.cfg
+        fwd = d[2] if c.depth_invert else -d[2]
+        out = np.zeros(3)
+        for i, (v, dz) in enumerate(((d[0], c.rate_deadzone_m), (-d[1], c.rate_deadzone_m),
+                                     (fwd, c.rate_deadzone_depth_m))):
+            m = (abs(v) - dz) / max(c.rate_full_m - dz, 1e-6)
+            out[i] = math.copysign(min(m, 1.0) ** c.rate_expo, v) if m > 0 else 0.0
+        return out
+
+    def update(self, hands, w, h, t):
+        dt = 0.0 if self._t_prev is None else float(np.clip(t - self._t_prev, 0.0, 0.2))
+        self._t_prev = t
+        anchors = None
+        if self.cfg.home_zone:
+            anchors = {side: self.home_px(side, w, h)[0] for side in ("right", "left")}
+        sides = assign_hands(hands, w, self.cfg.assign, self._prev_positions(), anchors, self.cfg.track_gate)
+        self.right_hand = sides["right"]            # 這一幀分配給右手的原始偵測（校正用）
+        self._update_right(sides["right"], w, h, t)
+        self._update_left(sides["left"], w, h, t)
+        r, l, c = self.right, self.left, self.cfg
+
+        # 離合：one_hand = 右手在畫面裡就跟；left_fist = 左手握拳 且 右手在畫面裡
+        # （右手不見之後再回來，要先回到預設位置 r.ready 才開始跟，起點 = 右邊中間）
+        want = True if c.clutch_mode == "one_hand" else (l.present and l.mode == LEFT_CLUTCH)
+        can = want and r.present and r.pos_cam is not None and r.ready
+        if can and (not self.clutch_on or r.jumped):
+            self.clutch_id += 1                     # 新的起點：Isaac 端看到新 id 只記錄、不移動
+            self.anchor = r.pos_cam.copy()
+        self.clutch_on = can
+
+        out = ControlOutput(clutch=self.clutch_on, clutch_id=self.clutch_id,
+                            waiting_right=c.clutch_mode != "one_hand" and want and not can)
+        if self.clutch_on and c.arm_mode == "rate":
+            # 搖桿：速度積分成位移再送出去（Isaac 端照位置對應的方式跟），新的 clutch_id 從 0 開始
+            if self._virtual_id != self.clutch_id:
+                self._virtual_id, self._virtual = self.clutch_id, np.zeros(3)
+            out.arm_vel = self.rate_offset(r.pos_cam - self.anchor) * c.rate_speed
+            self._virtual = self._virtual + out.arm_vel * dt
+            out.hand = self._virtual.copy()
+        elif self.clutch_on:
+            d = r.pos_cam - self.anchor
+            fwd = d[2] if c.depth_invert else -d[2]  # 手往鏡頭推（Z 變小）= 前
+            out.hand = np.array([c.gain_xy * d[0], -c.gain_xy * d[1], c.gain_depth * fwd])
+        out.grip = {j: r.grip[j].copy() for j in JAWS}
+        if l.mode == LEFT_CAMERA:
+            out.cam_orbit, out.cam_zoom = float(l.value[0]), float(l.value[1])
+        out.home_progress, out.event = self._update_home(t, h)
+        return out
