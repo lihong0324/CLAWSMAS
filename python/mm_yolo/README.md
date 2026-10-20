@@ -153,7 +153,11 @@ DroidCam 設定同 [mm_class](../mm_class/README.md#2-droidcam二選一)。
 
 ### YOLO26 後端（選用）：訓練步驟
 
-YOLO26 沒有現成的手部模型，要先訓練一次（之後就不用了）。**換成 YOLO26 不會多出深度**：它只輸出畫面上的
+YOLO26 沒有現成的手部模型。**已經訓練好的權重 `models/yolo26n-hand.pt` 有放進 git**，clone 下來就能用
+`--backend yolo` / `--backend fusion`，不用自己訓練；下面的步驟是要重新訓練或改模型時才需要。
+重新訓練後要分享給其他人，再 commit 新的 `models/yolo26n-hand.pt`（`models/` 裡其他檔案不進 git）。
+
+**換成 YOLO26 不會多出深度**：它只輸出畫面上的
 2D 座標，前後一樣是用手掌大小推算；反而少了 MediaPipe 的手指 z，手指朝鏡頭彎時彎曲度比較不準。
 
 1. **準備**（只做一次）：

@@ -53,11 +53,35 @@ conda activate mm_yolo
 python -m pytest tests -q
 ```
 
-## 不進版控的資料
+## 協作
 
-模型權重（`python/mm_yolo/models/`、`python/mm_class/models/`）、YOLO 訓練紀錄（`runs/`）、
-個人手部校正檔（`calib/`）、相機錄影（`recordings/`）都是執行時產生或自動下載，不放進 git。
-YOLO26 手部模型要用 `python/mm_yolo/train_yolo_hand.py` 自己訓練（資料集下載到 `~/datasets/hand-keypoints`）。
+第一次設定：
+
+```bash
+git clone https://github.com/lihong0324/mm-gesture-control.git
+cd mm-gesture-control
+conda create -n mm_yolo python=3.11 -y && conda activate mm_yolo
+pip install -r python/mm_yolo/requirements.txt     # 完整步驟（含 opencv 重裝）見 python/mm_yolo/README.md「安裝」
+python -m pytest tests -q                          # 確認環境正常
+```
+
+- 專案放在哪個資料夾都可以，腳本只用相對路徑。Isaac Sim 不在 `~/isaacsim6.0.1`、conda 不在 `~/miniconda3`
+  的話，用環境變數 `ISAAC_SIM_DIR` / `MM_PYTHON` 指定（見 `run_mm_yolo.sh` 檔頭）。
+- 開發流程：從 `main` 開分支（例如 `feature/xxx`、`fix/xxx`），改完跑 `python -m pytest tests -q`，
+  再開 Pull Request 合回 `main`，不要直接推 `main`。
+- `mm_demo.usd` 是二進位檔，git 沒辦法合併：要改場景先跟其他人說一聲，避免兩個人同時改。
+  桌子 / 物體 / 目標區是 `mm_yolo_setup.py` 執行時才加進去的，改這些只要改程式，不用動場景檔。
+- 手部校正檔 `calib/hand_calib.json`、參數面板存檔 `calib/tuning.json` 是每個人自己的，不進 git。
+
+## 版控規則
+
+| 內容 | 進 git？ | 說明 |
+|---|---|---|
+| `python/mm_yolo/models/yolo26n-hand.pt` | 是 | 自己訓練的 YOLO26 手部權重，clone 下來就能用 YOLO 後端 |
+| 其他 `models/`（`hand_landmarker.task`、`yolo26n-pose.pt`） | 否 | 第一次執行 / 訓練時自動下載 |
+| `python/mm_yolo/runs/` | 否 | YOLO 訓練紀錄（重新訓練用 `python/mm_yolo/train_yolo_hand.py`，資料集下載到 `~/datasets/hand-keypoints`） |
+| `python/mm_yolo/calib/` | 否 | 個人手部校正 / 參數面板存檔 |
+| `python/mm_yolo/recordings/` | 否 | 相機錄影（`compare_backends.py` 用），檔案很大 |
 
 ## 授權
 
