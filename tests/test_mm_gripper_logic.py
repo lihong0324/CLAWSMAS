@@ -1,5 +1,5 @@
-# 離線測試 python/mm_yolo 的手部幾何 / 手勢邏輯 / 協定（只需要 numpy + pytest，不需要相機 / 模型 / Isaac Sim）
-#   python -m pytest tests/test_mm_yolo_logic.py -q
+# 離線測試 python/mm_gripper 的手部幾何 / 手勢邏輯 / 協定（只需要 numpy + pytest，不需要相機 / 模型 / Isaac Sim）
+#   python -m pytest tests/test_mm_gripper_logic.py -q
 #
 # mm_class 也有同名的 gesture_logic / mm_protocol，同一次 pytest 會共用 sys.modules，
 # 所以這裡用檔案路徑載入成不同的模組名稱，兩邊的測試可以一起跑。
@@ -11,9 +11,9 @@ import numpy as np
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MY_DIR = os.path.join(ROOT, "python", "mm_yolo")
+MY_DIR = os.path.join(ROOT, "python", "mm_gripper")
 if MY_DIR not in sys.path:
-    sys.path.append(MY_DIR)                        # gesture_logic 內部 import hand_geometry（只有 mm_yolo 有）
+    sys.path.append(MY_DIR)                        # gesture_logic 內部 import hand_geometry（只有 mm_gripper 有）
 
 
 def _load(name, filename):
@@ -25,9 +25,9 @@ def _load(name, filename):
 
 
 hg = _load("hand_geometry", "hand_geometry.py")
-gl = _load("mm_yolo_gesture_logic", "gesture_logic.py")
-proto = _load("mm_yolo_protocol", "mm_protocol.py")
-tuning = _load("mm_yolo_tuning", "tuning.py")
+gl = _load("mm_gripper_gesture_logic", "gesture_logic.py")
+proto = _load("mm_gripper_protocol", "mm_protocol.py")
+tuning = _load("mm_gripper_tuning", "tuning.py")
 
 W, H = 1280, 720
 DT = 1 / 30
@@ -473,7 +473,7 @@ def json_dump(cal):
 # ------------------------------------------------------------
 def test_video_recorder_roundtrip(tmp_path):
     cv2 = pytest.importorskip("cv2")
-    cs = _load("mm_yolo_camera_source", "camera_source.py")
+    cs = _load("mm_gripper_camera_source", "camera_source.py")
     rec = cs.VideoRecorder(fps=30.0, out_dir=str(tmp_path))
     rec.start(100.0)
     for i in range(20):
@@ -495,9 +495,9 @@ def test_video_recorder_roundtrip(tmp_path):
 # ------------------------------------------------------------
 def test_camera_check_stats_counts_stalls(monkeypatch):
     pytest.importorskip("cv2")
-    # camera_check 用名稱 import camera_source；mm_class 也有同名檔案，先換成 mm_yolo 這份
-    monkeypatch.setitem(sys.modules, "camera_source", _load("mm_yolo_camera_source", "camera_source.py"))
-    cc = _load("mm_yolo_camera_check", "camera_check.py")
+    # camera_check 用名稱 import camera_source；mm_class 也有同名檔案，先換成 mm_gripper 這份
+    monkeypatch.setitem(sys.modules, "camera_source", _load("mm_gripper_camera_source", "camera_source.py"))
+    cc = _load("mm_gripper_camera_check", "camera_check.py")
     t = list(np.arange(0, 3, 1 / 30)) + list(3.8 + np.arange(0, 2, 1 / 30))      # 中間卡 0.8 秒
     s = cc.stats(t, 6.0)
     assert s["big"] == 1 and s["pause"] == 1 and s["release"] == 0
@@ -530,7 +530,7 @@ def test_mjpeg_reader_decodes_latest_frame():
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    cs = _load("mm_yolo_camera_source", "camera_source.py")
+    cs = _load("mm_gripper_camera_source", "camera_source.py")
     cam = cs.CameraSource(f"http://127.0.0.1:{srv.server_address[1]}/video", reader="mjpeg").start(timeout=3.0)
     try:
         import time as _t
@@ -545,7 +545,7 @@ def test_mjpeg_reader_decodes_latest_frame():
 
 def test_recorder_writes_camera_frame_id(tmp_path):
     pytest.importorskip("cv2")
-    cs = _load("mm_yolo_camera_source", "camera_source.py")
+    cs = _load("mm_gripper_camera_source", "camera_source.py")
     rec = cs.VideoRecorder(out_dir=str(tmp_path))
     rec.start(0.0)
     for i, fid in enumerate((10, 11, 13)):

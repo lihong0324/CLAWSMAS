@@ -1,8 +1,8 @@
 # ============================================================
-# mm_yolo 手勢遙控（夾爪版）—— 相機 / 手勢端主程式（conda 環境 mm_game，不是貼進 Isaac Sim）
+# mm_gripper 手勢遙控（夾爪版）—— 相機 / 手勢端主程式（conda 環境 mm_game，不是貼進 Isaac Sim）
 #
 #   DroidCam 畫面 -> MediaPipe 或 YOLO26 手部 21 點 -> 右手 = 手臂位置 + 夾爪、左手 = 離合 + 視角
-#   -> UDP 指令 -> Isaac Sim（mm_yolo_isaac_control.py）  <- UDP 遙測（末端、夾爪、物體、分數）
+#   -> UDP 指令 -> Isaac Sim（mm_gripper_isaac_control.py）  <- UDP 遙測（末端、夾爪、物體、分數）
 #
 # 執行：
 #   python gesture_controller.py                                  # MediaPipe（預設），DroidCam 預設 IP

@@ -168,7 +168,7 @@ Isaac 端在 headless 下實測過（UDP 送搖桿指令）：各方向追蹤誤
 - **「DroidCam 正被其他程式使用」**：電腦上的 `droidcam` 客戶端還開著（`pkill droidcam`），或瀏覽器還開著串流頁面。
 - **Isaac 面板的中文變成 ???**：用 `isaac-sim.sh` 開時中文正常，是因為 Preferences > Language 選了繁體中文
   （裝了 `omni.kit.language.traditional_chinese`）；`python.sh` 啟動用的是另一套 app 設定，沒有這個擴充。
-  `launch_mm_game.py` / `launch_mm_yolo.py` 已經用 `python/isaac_cjk_font.py` 在啟動參數帶入同一組字型；如果還是 ???，先用 `isaac-sim.sh` 開一次並在
+  `launch_mm_game.py` / `launch_mm_gripper.py` 已經用 `python/isaac_cjk_font.py` 在啟動參數帶入同一組字型；如果還是 ???，先用 `isaac-sim.sh` 開一次並在
   Preferences > Language 選繁體中文，讓擴充裝到 `~/.local/share/ov/data/exts/v2/`。
 - **左右相反**：預設把相機畫面左右鏡像（像照鏡子）；相機在使用者背後時加 `--no-mirror`。
 - **往前 / 往上推一點就不動了**：已經到可達極限（HUD 下方出現「到達邊界」）。夾爪朝下時 FR3 從原位

@@ -25,7 +25,7 @@
 #
 # 雙手張開舉高 home_hold_sec 秒 = 手臂回原位
 #
-# 座標：已左右鏡像的畫面像素（x 右、y 下）。測試：python -m pytest tests/test_mm_yolo_logic.py -q
+# 座標：已左右鏡像的畫面像素（x 右、y 下）。測試：python -m pytest tests/test_mm_gripper_logic.py -q
 # ============================================================
 
 import json

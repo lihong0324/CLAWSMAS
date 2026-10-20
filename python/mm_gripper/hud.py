@@ -52,7 +52,7 @@ BTN = _hex("#5C5651")         # 按鈕
 BTN_ON = _hex("#7D8F74")      # 選中的按鈕
 SHADE = _hex("#2A2725")       # 文字描邊
 
-# (封包裡的手指通道, 手指, 實際控制的夾爪)：食指 = B 爪、中指 = A 爪（mm_yolo_isaac_control.py 的 MY_JAW_JOINTS）
+# (封包裡的手指通道, 手指, 實際控制的夾爪)：食指 = B 爪、中指 = A 爪（mm_gripper_isaac_control.py 的 MY_JAW_JOINTS）
 JAW_LABELS = (("C", "拇指", "C 爪"), ("A", "食指", "B 爪"), ("B", "中指", "A 爪"))
 
 _FONT_DIR = "/usr/share/fonts/opentype/noto"
@@ -635,7 +635,7 @@ class Hud:
         elif info.get("camera_error"):
             msg, col = info["camera_error"], CLAY
         elif not info.get("isaac_ok"):
-            msg, col = "等待 Isaac Sim 端啟動 mm_yolo_isaac_control.py", CLAY
+            msg, col = "等待 Isaac Sim 端啟動 mm_gripper_isaac_control.py", CLAY
         elif info.get("notice"):
             msg, col = info["notice"], MAUVE
         if msg:

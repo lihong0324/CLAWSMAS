@@ -14,10 +14,10 @@ kit_*.log
 # mm_class 手部追蹤模型（第一次執行自動下載）
 python/mm_class/models/
 
-# mm_yolo：模型權重 / 訓練紀錄 / 個人手部校正檔（都是執行時產生）
+# mm_gripper：模型權重 / 訓練紀錄 / 個人手部校正檔（都是執行時產生）
 # 例外：自己訓練的手部權重 yolo26n-hand.pt 進版控（其他人不用重新訓練；自動下載的模型不進）
-python/mm_yolo/models/*
-!python/mm_yolo/models/yolo26n-hand.pt
-python/mm_yolo/runs/
-python/mm_yolo/calib/
-python/mm_yolo/recordings/
+python/mm_gripper/models/*
+!python/mm_gripper/models/yolo26n-hand.pt
+python/mm_gripper/runs/
+python/mm_gripper/calib/
+python/mm_gripper/recordings/

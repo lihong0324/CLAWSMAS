@@ -1,5 +1,5 @@
 # ============================================================
-# mm_yolo 手勢遙控（夾爪版）—— Isaac Sim 端（貼進 Script Editor，或由 launch_mm_yolo.py 執行）
+# mm_gripper 手勢遙控（夾爪版）—— Isaac Sim 端（貼進 Script Editor，或由 launch_mm_gripper.py 執行）
 #
 # 接收 gesture_controller.py 的 UDP 指令：
 #   手臂：右手相對「離合握住那一刻」的位移 hand = (右, 上, 前) -> 末端目標點跟著移動（位置對應）
@@ -16,7 +16,7 @@
 #   - 目標點限制在工作空間方塊與可達球內，頂到的那一軸像撞牆一樣停住（手退回來立刻跟上，沒有死區）
 #   - 手臂跟不上（被桌子 / 物體擋住、接近奇異姿態）時該方向停止推進並回報「到達邊界」
 #
-# 前置需求：mm_yolo_setup.py 已經跑過，而且在 Play 狀態。
+# 前置需求：mm_gripper_setup.py 已經跑過，而且在 Play 狀態。
 # ============================================================
 
 import json
@@ -79,7 +79,7 @@ MY_SET_VELOCITY_TARGETS = True
 # C 爪轉到左前方之後，B 爪在最遠的位置（食指）、A 爪在右邊（中指），跟相機畫面裡的手一樣。
 # 想換回來（食指 = A 爪）就把 "A" / "B" 兩個值對調
 MY_JAW_JOINTS = {"A": ("B_2_Joint", "B_3_Joint"), "B": ("A_2_Joint", "A_3_Joint"), "C": ("C_2_Joint", "C_3_Joint")}
-# C 爪要朝哪個方向（世界座標繞 z 的角度，度；mm_yolo_setup.py 的 MY_C_JAW_VIEW_DEG 換算來的）。None = 不轉
+# C 爪要朝哪個方向（世界座標繞 z 的角度，度；mm_gripper_setup.py 的 MY_C_JAW_VIEW_DEG 換算來的）。None = 不轉
 MY_C_JAW_WORLD_DEG = globals().get("MY_C_JAW_WORLD_DEG")
 MY_WRIST_JOINT = "fr3_joint7"
 MY_WRIST_LIMIT_MARGIN_DEG = 5.0
@@ -133,7 +133,7 @@ MY_ASSIST_ABOVE_MAX = 0.03    # 物體中心最多可以比 TCP 高多少 (m)
 MY_ASSIST_HINT_HEIGHT = 0.20  # 指尖在物體頂面上方這個高度內、還不夠低 -> 提示「再往下」
 
 # 手勢端「專業模式」可以即時調整的參數：名稱 -> (全域變數, 下限, 上限)。封包裡的 params 會套用到這些變數，
-# 目前的值隨遙測回報（mm_yolo/tuning.py 是手勢端的對照表）
+# 目前的值隨遙測回報（mm_gripper/tuning.py 是手勢端的對照表）
 MY_TUNABLE = {
     "assist_radius": ("MY_ASSIST_RADIUS", 0.03, 0.20),
     "assist_overlap": ("MY_ASSIST_MIN_OVERLAP", 0.0, 0.06),
@@ -156,12 +156,12 @@ MY_SHOW_DROP_RING = True       # 夾爪正下方的落點圓圈：灰 = 還不�
 MY_RING_COLOR_IDLE = (0.55, 0.53, 0.50)
 MY_RING_COLOR_READY = (0.45, 0.80, 0.45)
 MY_SHOW_WORKSPACE = True
-MY_MARKER_ROOT = "/World/mm_yolo/markers"
+MY_MARKER_ROOT = "/World/mm_gripper/markers"
 
 # ---- 環繞視角（同 mm_class）----
 MY_GAME_CAMERA_PATH = "/World/game"
 MY_ORBIT_CENTER = None                 # None = 桌面中心上方
-MY_ORBIT_AZIM_DEG = float(globals().get("MY_VIEW_AZIM_DEG", 0.0))   # 夾爪方向是照這個視角轉的（mm_yolo_setup.py）
+MY_ORBIT_AZIM_DEG = float(globals().get("MY_VIEW_AZIM_DEG", 0.0))   # 夾爪方向是照這個視角轉的（mm_gripper_setup.py）
 MY_ORBIT_ELEV_DEG = 15.0               # 接近平視（只稍微往下看）；想看清楚前後可以用左手比食指轉視角
 MY_ORBIT_DIST = 1.6
 MY_ORBIT_DIST_RANGE = (0.8, 3.0)
@@ -205,7 +205,7 @@ if globals().get("my_window") is not None:
 _missing = [n for n in ("robot", "ARM_JOINT_NAMES", "ARM_JOINT_LIMITS_DEG", "OPEN_POSITION", "CLOSE_POSITION",
                         "GRIPPER_JOINT_LIMITS_DEG", "MY_OBJECTS", "my_objects_view") if n not in globals()]
 if _missing:
-    raise RuntimeError(f"[MY] 找不到 {_missing}，請先執行 mm_yolo_setup.py")
+    raise RuntimeError(f"[MY] 找不到 {_missing}，請先執行 mm_gripper_setup.py")
 if not omni.timeline.get_timeline_interface().is_playing():
     print("[MY] ⚠️ 模擬不是 Play 狀態，按下 ▶ Play 之後控制才會開始")
 
@@ -805,7 +805,7 @@ except OSError as e:
     _my_sock.close()
     _my_sock = None
     raise RuntimeError(f"[MY] UDP 埠 {MY_CMD_PORT} 綁定失敗（{e}）。之前的 Isaac Sim / 本腳本可能還開著，"
-                       f"重跑 mm_yolo_setup.py 會關掉它") from e
+                       f"重跑 mm_gripper_setup.py 會關掉它") from e
 _my_sock.setblocking(False)
 print(f"[MY] 等待手勢指令 UDP {MY_BIND_HOST}:{MY_CMD_PORT}")
 
@@ -1034,7 +1034,7 @@ def _my_step(dt):
                 my["init_err_t"] = now
                 if "_physics_view" in str(e):
                     print("[MY] ❌ robot 的 physics view 已失效（模擬中場景被改動 / 重新 Play 過），"
-                          "請依序重跑 mm_yolo_setup.py -> mm_yolo_isaac_control.py")
+                          "請依序重跑 mm_gripper_setup.py -> mm_gripper_isaac_control.py")
                 else:
                     print(f"[MY] 初始化失敗（{e}），持續重試中")
             return

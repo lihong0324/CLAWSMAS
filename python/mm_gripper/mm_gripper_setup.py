@@ -1,5 +1,5 @@
 # ============================================================
-# mm_yolo 專用初始化（Isaac Sim Script Editor 貼上執行，或由 launch_mm_yolo.py 執行）
+# mm_gripper 專用初始化（Isaac Sim Script Editor 貼上執行，或由 launch_mm_gripper.py 執行）
 #
 # 以 mm_class/mm_setup.py 為基礎，多做「夾東西」需要的事。全部寫在 session layer：
 # 存場景檔（Ctrl+S）時不會帶進 mm_demo.usd，關掉重開就恢復原狀。
@@ -9,7 +9,7 @@
 #   3. 夾爪：取消碰撞體群組的 Instanceable、幫沒有碰撞體的手指補 Collider、綁高摩擦材質
 #   4. 建一張桌子（靜態）+ 三個可以夾的物體（方塊 / 圓柱 / 長條）+ 目標區標記
 #   5. World / Articulation / 物體 RigidPrim，手臂回初始姿態、夾爪張開
-#   6. 定義 mm_yolo_isaac_control.py 需要的共用變數：
+#   6. 定義 mm_gripper_isaac_control.py 需要的共用變數：
 #      robot / world / ARM_JOINT_NAMES / ARM_JOINT_LIMITS_DEG / GRIPPER_JOINT_NAMES /
 #      OPEN_POSITION / CLOSE_POSITION / GRIPPER_JOINT_LIMITS_DEG / _set_joint_targets /
 #      MY_TABLE / MY_GOAL / MY_OBJECTS / my_objects_view
@@ -44,7 +44,7 @@ DISABLE_EMPTY_RIGID_BODIES = True
 DISABLE_PRIMS = ["/World/_grasp_point_test_markers", "/World/_npz_grasp_viz", "/World/mm_game"]
 RENDER_MODE = "RealTimePathTracing"
 
-MY_ROOT = "/World/mm_yolo"
+MY_ROOT = "/World/mm_gripper"
 FRICTION_MATERIAL_PATH = f"{MY_ROOT}/HighFriction"
 STATIC_FRICTION = 1.5             # 高摩擦：夾住不容易滑（原本 1.0 / 0.9）
 DYNAMIC_FRICTION = 1.3
@@ -64,14 +64,14 @@ MY_TABLE["z"] = float(MY_TABLE["max"][2])
 MY_GOAL = {"center": np.array([0.42, -0.28]), "half": 0.11}   # 22 cm 見方（物體放大後跟著放大）
 # 夾爪方向：C 爪（對應大拇指）在遊戲相機預設視角裡的方向（度，從上面看）。
 #   0 = 正對鏡頭（最靠近自己）、90 = 畫面正左、180 = 最遠。60 = 左前方：像把右手伸出去，拇指在左下、
-#   食指 / 中指在右上，跟相機畫面裡看到的手一樣。mm_yolo_isaac_control.py 啟動時會轉第七軸（fr3_joint7）對到這個方向。
+#   食指 / 中指在右上，跟相機畫面裡看到的手一樣。mm_gripper_isaac_control.py 啟動時會轉第七軸（fr3_joint7）對到這個方向。
 #   ⚠️ 第七軸原本是 0°，轉到 60 要用掉約 -102°（限位 ±172.8°）。手臂往畫面左邊移動時第七軸還要再轉，
 #      角度設得更小（更靠近鏡頭，例如 30）的話，綠色目標區那一帶第七軸會頂到限位
 MY_C_JAW_VIEW_DEG = 60.0
-MY_VIEW_AZIM_DEG = 0.0            # 遊戲相機預設方位角（mm_yolo_isaac_control.py 的 MY_ORBIT_AZIM_DEG 會用這個值）
+MY_VIEW_AZIM_DEG = 0.0            # 遊戲相機預設方位角（mm_gripper_isaac_control.py 的 MY_ORBIT_AZIM_DEG 會用這個值）
 MY_C_JAW_WORLD_DEG = None if MY_C_JAW_VIEW_DEG is None else MY_VIEW_AZIM_DEG - MY_C_JAW_VIEW_DEG   # 世界座標繞 z
 # 可以夾的物體：名稱、形狀、尺寸 (m)、質量 (kg)、顏色（莫蘭迪）、初始位置 (x, y)、yaw（度，繞 z）
-#   A/B 爪固定在三指 120° 對稱（mm_yolo_isaac_control.py 的 MY_SPREAD_FIXED）；長條的長軸（local y）
+#   A/B 爪固定在三指 120° 對稱（mm_gripper_isaac_control.py 的 MY_SPREAD_FIXED）；長條的長軸（local y）
 #   跟 C 爪的方向垂直（夾爪姿態固定朝下，長條這樣擺時三指都夾在窄邊兩側）
 #   尺寸刻意做大、做輕（給小朋友玩）：夾爪張開時指尖圍成直徑約 15 cm 的圓，9 cm 的物體很好對準，
 #   而且夠高，夾爪不用壓到很低就碰得到（5 cm -> 7 cm -> 9 cm：實測 7 cm 還是「碰不到」）
@@ -344,7 +344,7 @@ with Usd.EditContext(stage, _session):
 world = World(stage_units_in_meters=1.0)
 robot = Articulation(prim_paths_expr=ROBOT_PRIM_PATH, name="fr3_robot")
 world.scene.add(robot)
-my_objects_view = RigidPrim(prim_paths_expr=[o["path"] for o in MY_OBJECTS], name="mm_yolo_objects")
+my_objects_view = RigidPrim(prim_paths_expr=[o["path"] for o in MY_OBJECTS], name="mm_gripper_objects")
 world.scene.add(my_objects_view)
 world.reset()
 timeline.play()
@@ -417,4 +417,4 @@ def _apply_home_pose():
 
 
 _apply_home_pose()
-print("[初始化] 完成。接著執行 mm_yolo_isaac_control.py")
+print("[初始化] 完成。接著執行 mm_gripper_isaac_control.py")
