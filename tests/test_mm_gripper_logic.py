@@ -252,6 +252,17 @@ def test_grip_follows_fingers_even_without_clutch():
     assert out.grip["A"][0] > 0.9 and out.grip["B"][0] > 0.9 and out.grip["C"][0] > 0.8
 
 
+def test_grip_curve_softens_small_bends_but_fist_still_full():
+    half = {"A": (30, 55), "B": (30, 55)}
+    vals = {}
+    for expo in (1.0, 1.6):
+        m, c = gl.GestureMapper(gl.MapperConfig(grip_expo=expo)), Clock()
+        vals[expo] = c.run(m, [right(curl=half)], 30).grip["A"][0]
+        out = c.run(m, [right(curl=FIST, thumb=(1.0, 1.0))], 30)
+        assert out.grip["A"][0] > 0.9                                       # 握到底照樣是滿的
+    assert 0.1 < vals[1.0] < 0.7 and vals[1.6] == pytest.approx(vals[1.0] ** 1.6, abs=0.03)
+
+
 def test_index_maps_to_A_middle_to_B():
     m, c = gl.GestureMapper(), Clock()
     out = c.run(m, [right(curl={"A": (80, 150), "B": (0, 0)}, others_curl=(0, 0))], 30)

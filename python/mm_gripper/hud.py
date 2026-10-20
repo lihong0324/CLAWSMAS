@@ -246,9 +246,9 @@ class Hud:
         self.text.put(img, "參數調整", (x0 + pad, int(26 * s)), 22 * s, IVORY, "lm", weight="regular")
         self.text.put(img, "用滑鼠按 − / ＋，自動存檔", (x0 + pad, int(58 * s)), 13 * s, STONE, "lm")
         rows = info.get("params") or []
-        row_h = int(64 * s)
         bw, bh = int(46 * s), int(30 * s)
         y = int(84 * s)
+        row_h = int(min(64 * s, (h - y - int(70 * s)) / max(len(rows), 1)))     # 列數多的時候擠一點，按鈕不會超出畫面
         for key, label, value, enabled in rows:
             self.text.put(img, label, (x0 + pad, y + int(12 * s)), 15 * s, IVORY if enabled else STONE, "lm")
             by = y + int(26 * s)

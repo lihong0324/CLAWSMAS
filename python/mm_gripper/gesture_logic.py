@@ -327,6 +327,9 @@ class MapperConfig:
     jump_reanchor_m: float = 0.15   # 右手位置一幀跳超過這麼多（追錯手 / 誤偵測）-> 重新定錨，手臂不會跟著跳
     kp_conf_min: float = 0.35       # YOLO：該指關鍵點信心值低於這個 -> 這一爪維持上一個值
     grip_edge: float = 0.08         # 彎曲度兩端的死區：手張開一定是 0、握緊一定是 1（不會殘留一點點彎）
+    # 手指彎曲 -> 夾爪的曲線（次方）：> 1 時手指只彎一點夾爪幾乎不動，握到底照樣是 1。
+    # 1.6：手指彎 30% -> 夾爪 15%、50% -> 33%、70% -> 57%（實測 1 = 線性時 0~30% 太敏感）。simple 模式不套
+    grip_expo: float = 1.6
     # 夾爪模式：fingers = 每根手指分別控制一爪（兩段關節）；simple = 只分「握拳 = 夾、張開 = 放」，三爪一起
     # （給小朋友玩：手指半彎、不小心動到都不會讓夾爪半開半合）。simple 用食指 + 中指的彎曲度判斷，
     # 中間留一段緩衝：>= simple_close 才夾、<= simple_open 才放
@@ -638,6 +641,8 @@ class GestureMapper:
                     continue                         # 這根手指被擋住 / 看不清楚：維持上一個值
                 r2, r3 = self.cal.finger_range(kind, j)
                 v = _edges(np.array([hg.normalize(feats[j][0], r2), hg.normalize(feats[j][1], r3)]), c.grip_edge)
+                if c.grip_mode != "simple":
+                    v = v ** c.grip_expo
                 st.grip[j] = np.clip(self._f_grip[j](v, t), 0.0, 1.0)
             if c.grip_mode == "simple":
                 self._simple_grip(st)
