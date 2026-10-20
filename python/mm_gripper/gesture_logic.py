@@ -327,6 +327,9 @@ class MapperConfig:
     jump_reanchor_m: float = 0.15   # 右手位置一幀跳超過這麼多（追錯手 / 誤偵測）-> 重新定錨，手臂不會跟著跳
     kp_conf_min: float = 0.35       # YOLO：該指關鍵點信心值低於這個 -> 這一爪維持上一個值
     grip_edge: float = 0.08         # 彎曲度兩端的死區：手張開一定是 0、握緊一定是 1（不會殘留一點點彎）
+    # 手指彎曲 -> 夾爪的曲線（次方）：> 1 時手指只彎一點夾爪幾乎不動，握到底照樣是 1。
+    # 1.6：手指彎 30% -> 夾爪 15%、50% -> 33%、70% -> 57%（實測 1 = 線性時 0~30% 太敏感）。simple 模式不套
+    grip_expo: float = 1.6
     # 夾爪模式：fingers = 每根手指分別控制一爪（兩段關節）；simple = 只分「握拳 = 夾、張開 = 放」，三爪一起
     # （給小朋友玩：手指半彎、不小心動到都不會讓夾爪半開半合）。simple 用食指 + 中指的彎曲度判斷，
     # 中間留一段緩衝：>= simple_close 才夾、<= simple_open 才放
@@ -339,7 +342,9 @@ class MapperConfig:
     rate_speed: float = 0.15        # 搖桿推到底時手臂的速度 (m/s)；Isaac 端 MY_MAX_SPEED 是上限
     rate_full_m: float = 0.12       # 手離起點這麼遠 = 推到底 (m)
     rate_deadzone_m: float = 0.025  # 左右上下的死區 (m)：手離起點這麼近，手臂不動
-    rate_deadzone_depth_m: float = 0.045   # 前後的死區（手掌大小推的深度比較抖）
+    # 前後的死區 / 推到底的距離（手掌大小推的深度比較抖，留大一點的緩衝：手稍微前後晃手臂不動）
+    rate_deadzone_depth_m: float = 0.07
+    rate_full_depth_m: float = 0.16
     rate_expo: float = 1.5          # > 1：剛推出死區時很慢，方便微調
     simple_close: float = 0.55
     simple_open: float = 0.30
@@ -359,6 +364,11 @@ class MapperConfig:
     size_beta: float = 0.01
     grip_min_cutoff: float = 2.0
     grip_beta: float = 0.3
+    # 大拇指（C 爪）的彎曲度估得比較抖（錄影重播：末段每幀跳 1.3%、其他手指 0.1~0.3%），濾得重一點
+    grip_min_cutoff_thumb: float = 0.8
+    # 夾爪防抖死區（濾波之後）：變化小於這個值不輸出，跟手的位置的死區一樣只推超出的部分；兩端（0 / 1）直接到底
+    grip_deadband: float = 0.02
+    grip_deadband_thumb: float = 0.05
     cam_radius: float = 0.15        # 左手視角搖桿推到底的距離（畫面高的比例）
     cam_deadzone: float = 0.2
     cam_expo: float = 1.4
@@ -501,7 +511,8 @@ class GestureMapper:
         c = self.cfg
         self._f_palm = OneEuroFilter(c.pos_min_cutoff, c.pos_beta)
         self._f_size = OneEuroFilter(c.size_min_cutoff, c.size_beta)
-        self._f_grip = {j: OneEuroFilter(c.grip_min_cutoff, c.grip_beta) for j in JAWS}
+        self._f_grip = {j: OneEuroFilter(c.grip_min_cutoff_thumb if j == "C" else c.grip_min_cutoff, c.grip_beta)
+                        for j in JAWS}
         self._f_left = OneEuroFilter(1.5, 0.01)
         self._pose = {s: PoseDebouncer(c.pose_frames) for s in ("right", "left")}
         self.clutch_on = False
@@ -638,7 +649,13 @@ class GestureMapper:
                     continue                         # 這根手指被擋住 / 看不清楚：維持上一個值
                 r2, r3 = self.cal.finger_range(kind, j)
                 v = _edges(np.array([hg.normalize(feats[j][0], r2), hg.normalize(feats[j][1], r3)]), c.grip_edge)
-                st.grip[j] = np.clip(self._f_grip[j](v, t), 0.0, 1.0)
+                if c.grip_mode != "simple":
+                    v = v ** c.grip_expo
+                f = np.clip(self._f_grip[j](v, t), 0.0, 1.0)
+                band = c.grip_deadband_thumb if j == "C" else c.grip_deadband
+                d = f - st.grip[j]
+                g = st.grip[j] + np.sign(d) * np.maximum(np.abs(d) - band, 0.0)
+                st.grip[j] = np.where(f <= band, 0.0, np.where(f >= 1.0 - band, 1.0, g))
             if c.grip_mode == "simple":
                 self._simple_grip(st)
 
@@ -727,9 +744,10 @@ class GestureMapper:
         c = self.cfg
         fwd = d[2] if c.depth_invert else -d[2]
         out = np.zeros(3)
-        for i, (v, dz) in enumerate(((d[0], c.rate_deadzone_m), (-d[1], c.rate_deadzone_m),
-                                     (fwd, c.rate_deadzone_depth_m))):
-            m = (abs(v) - dz) / max(c.rate_full_m - dz, 1e-6)
+        for i, (v, dz, full) in enumerate(((d[0], c.rate_deadzone_m, c.rate_full_m),
+                                           (-d[1], c.rate_deadzone_m, c.rate_full_m),
+                                           (fwd, c.rate_deadzone_depth_m, max(c.rate_full_depth_m, c.rate_full_m)))):
+            m = (abs(v) - dz) / max(full - dz, 1e-6)
             out[i] = math.copysign(min(m, 1.0) ** c.rate_expo, v) if m > 0 else 0.0
         return out
 

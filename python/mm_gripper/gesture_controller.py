@@ -363,7 +363,7 @@ def main():
                 game = (link.telem or {}).get("game") or {}
                 score = game.get("score")
                 if last_score is not None and score is not None and score > last_score:
-                    flash, flash_until = f"+{score - last_score} 放進目標區！", now + 1.2
+                    flash, flash_until = f"+{score - last_score} 放進籃子！", now + 1.2
                 last_score = score
                 fps_n += 1
                 if now - fps_t >= 0.5:

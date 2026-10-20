@@ -6,7 +6,7 @@
 #   預設位置圓圈：手離開畫面再回來，要先放回圓圈（右手 = 右邊中間、左手 = 左邊中間）才重新生效
 #   右下：手臂位移（左右 / 上下 / 前後，cm）+ 深度計（手到鏡頭的距離）
 #   左下：夾爪三爪（C 拇指 / A 食指 / B 中指）的根部 / 末節彎曲度 + 平行 <-> 對稱
-#   右上：俯視小地圖（工作空間、桌面、目標區、物體、末端）+ 高度計
+#   右上：俯視小地圖（工作空間、桌面、籃子、物體、末端）+ 高度計
 #   上方：後端 / 連線 / fps / 分數；中央：校正指示、回原位蓄力環、提示
 #
 # 兩種模式（左上角的按鈕或按 P 切換）：
@@ -44,6 +44,7 @@ SAGE = _hex("#A7B59C")        # 手臂 / 離合
 ROSE = _hex("#C9A39E")        # 夾爪
 MIST = _hex("#94A9B8")        # 視角 / 深度
 SAND = _hex("#D8C4A2")        # 分數 / 物體
+BASKET = _hex("#9A7148")      # 小地圖上的籃子（跟 Isaac 裡的籃子同色）
 MAUVE = _hex("#B3A1B5")       # 回原位 / 校正
 CLAY = _hex("#C08A84")        # 警告
 BLUE = _hex("#5AA9E6")        # 左手的預設位置圓圈
@@ -246,9 +247,9 @@ class Hud:
         self.text.put(img, "參數調整", (x0 + pad, int(26 * s)), 22 * s, IVORY, "lm", weight="regular")
         self.text.put(img, "用滑鼠按 − / ＋，自動存檔", (x0 + pad, int(58 * s)), 13 * s, STONE, "lm")
         rows = info.get("params") or []
-        row_h = int(64 * s)
         bw, bh = int(46 * s), int(30 * s)
         y = int(84 * s)
+        row_h = int(min(64 * s, (h - y - int(70 * s)) / max(len(rows), 1)))     # 列數多的時候擠一點，按鈕不會超出畫面
         for key, label, value, enabled in rows:
             self.text.put(img, label, (x0 + pad, y + int(12 * s)), 15 * s, IVORY if enabled else STONE, "lm")
             by = y + int(26 * s)
@@ -562,15 +563,18 @@ class Hud:
             poly(t[0], t[1], _hex("#55504B"), fill=True)
         if game.get("goal"):
             gx, gy, gh = game["goal"]
-            poly((gx - gh, gy - gh), (gx + gh, gy + gh), SAGE, max(1, int(2 * s)))
+            poly((gx - gh, gy - gh), (gx + gh, gy + gh), BASKET, max(2, int(3 * s)))      # 籃子
         bx, by = to_px((0.0, 0.0))
         if x0 <= bx <= x1 and y0 <= by <= y1:
             cv2.circle(img, (bx, by), max(3, int(5 * s)), STONE, 1, cv2.LINE_AA)
         cam_c = ((x0 + x1) // 2, y1 + int(12 * s))
         cv2.fillPoly(img, [_arrow_tri(cam_c, (0, -1), 7 * s)], MIST, cv2.LINE_AA)
         for ob in game.get("objects") or []:
-            col = ROSE if ob.get("name") == game.get("held") else SAND
+            rgb = ob.get("color")
+            col = (int(rgb[2] * 255), int(rgb[1] * 255), int(rgb[0] * 255)) if rgb else SAND   # 跟 Isaac 裡的顏色一樣
             cv2.circle(img, to_px(ob["pos"]), max(3, int(6 * s)), col, -1, cv2.LINE_AA)
+            if ob.get("name") == game.get("held"):
+                cv2.circle(img, to_px(ob["pos"]), max(5, int(9 * s)), IVORY, max(1, int(2 * s)), cv2.LINE_AA)
         if telem.get("target") is not None:
             cv2.circle(img, to_px(telem["target"]), max(4, int(7 * s)), SAGE, 1, cv2.LINE_AA)
         tcp = telem.get("tcp")
