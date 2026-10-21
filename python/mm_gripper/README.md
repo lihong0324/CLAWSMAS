@@ -71,6 +71,14 @@
     想練真實夾取就把 `MY_GRASP_ASSIST = False`
   - **落點圓圈**：夾爪正下方的桌面上有個圓圈，灰色 = 還不能夾、**綠色 = 握拳就能夾**；相機畫面下方也會出現
     「可以夾了：握拳！」「夾住了！張開手就放下」
+  - **物體外框**：落點圓圈變綠（對準、可以夾）時，那個物體出現**綠框**；夾住時變成**琥珀色框**，放開就沒有框，物體本身的顏色不變。
+    用 Isaac 的「選取外框」做的（`MY_SHOW_OUTLINE` / `MY_OUTLINE_READY` / `MY_OUTLINE_HELD`）。外框粗細是 Isaac 的全域設定
+    （預設 2 像素），要粗一點：Viewport 上方齒輪圖示的 Settings > Selection Line Width（1~15，平常選取物件的外框也會一起變）
+  - **靠近減速**：張開的指尖離物體 / 桌面 8 cm 以內、而且還在靠近時，手臂跟手的比例逐漸降到 40%（1.5 cm 以內最慢）；
+    往外離開時一律全速。撞上物體的速度變慢比較不會穿模，最後對準也比較好對（`MY_SLOW_NEAR` / `MY_SLOW_FAR` / `MY_SLOW_MIN`，
+    專業模式畫面下方會出現「靠近物體：手臂放慢」）
+  - **新手教學**：第一次啟動自動開始，畫面下方一步一步提示（放進圓圈 → 移到物體上方 → 往下套住 → 握拳 → 移到籃子 → 放開），
+    每一步做到才進下一步，物體掉了會退回前面重來；手暫時移出畫面會停在那一步。`T` 跳過 / 重新看一次（`tutorial.py`）
   - 遊戲相機接近平視（仰角 15°，`MY_ORBIT_ELEV_DEG`）；夾爪中間的目標點小球不顯示
 - **物理穩定**：夾爪關節限速 360°/s、零件穿透時最多 0.5 m/s 推開、手臂速度迭代改成 1（TGS 建議值）。
   原本夾爪偏離圓柱 4 cm 往下壓時，C 爪被夾在手臂和圓柱頂之間劇烈振盪（254 rad/s），整個模擬變成 NaN。
@@ -133,12 +141,14 @@
 | `camera_source.py` | 同上 | DroidCam / webcam / 串流網址（同 mm_class） |
 | `hud.py` | 同上 | 畫面上的操控資訊（遊玩 / 專業兩種模式、按鈕） |
 | `tuning.py` | 同上 | 專業模式的參數面板：可調參數、存檔 |
+| `tutorial.py` | 同上 | 新手教學：每一步的條件、做錯退回（有單元測試） |
 | `mm_protocol.py` | 同上 | UDP 協定與埠號 |
 | `train_yolo_hand.py` | 同上 | 訓練 YOLO26 手部 21 點模型 |
 | `compare_backends.py` | 同上 | 用同一段錄影比較 MediaPipe / YOLO26 / 結合（離線） |
 | `camera_check.py` | 同上 | 相機檢查：找出畫面卡頓是手機 / Wi-Fi / 讀取方式 / 電腦哪一段造成的 |
 | `mm_gripper_setup.py` | Isaac Sim | 初始化：手臂 + 桌子 / 物體 / 夾爪物理（取代 mm_setup.py） |
 | `mm_gripper_isaac_control.py` | Isaac Sim | 接指令 + IK + 夾爪 + 視角 + 遊戲 |
+| `game_rules.py` | Isaac Sim（純 numpy） | 籃子判定、靠近減速、物體顏色；Isaac 端 import，不用開 Isaac 就能測 |
 | `launch_mm_gripper.py` | Isaac `python.sh` | 開 `mm_demo.usd` → 上面兩個腳本 |
 | `run_mm_gripper.sh` | 終端機 | 兩邊一起啟動 |
 
@@ -219,7 +229,8 @@ ISAAC_ARGS="--game-view" ./python/mm_gripper/run_mm_gripper.sh     # Isaac Sim �
 
 專業模式可以調的參數：手臂控制方式（搖桿 / 位置）、搖桿最快速度、手要推多遠才是最快、前後緩衝（搖桿模式）、手臂靈敏度（左右上下 / 前後分開，位置模式）、手臂最快速度、夾取範圍、夾爪要套下去多深、握多緊才夾、夾爪曲線（越大，手指小彎越不動）、
 預設位置圓圈大小、圓圈裡要停多久。調過的值和目前的模式存在 `calib/tuning.json`，下次啟動自動套用；
-「全部恢復預設值」按鈕可以一次還原。手臂最快速度 / 夾取相關的幾項是 Isaac Sim 端的參數，要連線後才能調（沒連線時是灰色）。
+「全部恢復預設值」按鈕可以一次還原。**跟預設值不一樣的參數標題是黃色、右邊寫著預設值**：存檔裡的值會一直蓋掉程式的預設值，
+程式改了預設值也不會生效，要看得出來是哪幾項。手臂最快速度 / 夾取相關的幾項是 Isaac Sim 端的參數，要連線後才能調（沒連線時是灰色）。
 命令列的 `--gain` / `--gain-depth` 有指定時以命令列為準。
 
 **Isaac Sim 只看遊玩畫面**：在 Isaac Sim 視窗按 **`F7`** 隱藏 / 顯示所有選單與面板（只剩 Viewport），**`F11`** 全螢幕
@@ -267,6 +278,7 @@ headless 實測（直接下指令、不經過相機；簡單模式的指令 = �
 
 `空白` 暫停　`H` 回原位（視角也重設，右手要放回圓圈再開始）　`C` 重設視角　`R` 重新開始（分數歸零、物體放回）　`O` 張開夾爪　`G` 鎖住 / 解鎖夾爪
 `P` 切換遊玩 / 專業模式　`-` / `=` 手臂倍率 ×0.8 / ×1.25（敏感度）　`K` 校正手　`V` 開始 / 停止錄影　`M` 切換鏡像　`Q` / `Esc` 離開
+`T` 新手教學：教學中按 = 跳過；沒有在教學時按 = 重新看一次
 
 ### 常用參數
 
@@ -365,7 +377,13 @@ Wi-Fi 時好時壞時太容易放開，已改成 1.5 秒；卡住期間手臂本
 
 ```bash
 python -m pytest tests/test_mm_gripper_logic.py -q    # 幾何 / 手勢 / 校正 / 協定（只需要 numpy + pytest）
+python -m pytest tests/test_mm_gripper_rules.py -q    # Isaac 端遊戲規則 / 新手教學 / 參數面板（不用開 Isaac）
+./tests/isaac/run_isaac_regression.sh                 # Isaac Sim headless 整個流程（約 4 分鐘，不用相機）
 ```
+
+`run_isaac_regression.sh` 直接送 UDP 指令給 headless 的 Isaac Sim，檢查：三種物體夾起來放進籃子得分、夾著停在籃子上方不算分、
+對準時綠框 / 夾住時琥珀色框 / 放開沒有框、靠近物體會減速 / 離開時全速、沒有 NaN。改了夾爪、物理、夾取輔助、籃子或物體
+之後跑一次；最後一行 `[RESULT] PASS` 才算通過，完整紀錄在 `tests/isaac/isaac_regression.log`。
 
 ## 常見問題
 

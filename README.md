@@ -18,6 +18,7 @@ MM 課的手勢遙控遊戲：用相機拍雙手，透過 UDP 控制 Isaac Sim �
 │   └── mm_gripper/                 # 手勢遙控夾爪版：手的位置（含深度）-> 手臂、手指彎曲 -> 三指夾爪，
 │                                   # MediaPipe / YOLO26 / fusion 後端（見其 README）
 └── tests/                          # 離線測試（不需要相機 / 模型 / Isaac Sim）
+    └── isaac/                      # Isaac Sim headless 回歸測試（run_isaac_regression.sh，約 4 分鐘）
 ```
 
 ## 安裝
@@ -99,7 +100,8 @@ python -m pytest tests -q
 - 專案放在哪個資料夾都可以，腳本只用相對路徑。Isaac Sim / conda 不在預設位置的話，用環境變數
   `ISAAC_SIM_DIR` / `MM_PYTHON` 指定（見 `run_mm_gripper.sh` 檔頭）。
 - 開發流程：從 `main` 開分支（例如 `feature/xxx`、`fix/xxx`），改完跑 `python -m pytest tests -q`，
-  再開 Pull Request 合回 `main`，不要直接推 `main`。
+  再開 Pull Request 合回 `main`，不要直接推 `main`。改到 Isaac 端（夾爪、物理、夾取、籃子、物體）的話，
+  再跑一次 `./tests/isaac/run_isaac_regression.sh`（headless，最後一行 `[RESULT] PASS` 才算通過）。
 - `mm_demo.usd` 是二進位檔，git 沒辦法合併：要改場景先跟其他人說一聲，避免兩個人同時改。
   桌子 / 物體 / 籃子是 `mm_gripper_setup.py` 執行時才加進去的，改這些只要改程式，不用動場景檔。
 - 手部校正檔 `calib/hand_calib.json`、參數面板存檔 `calib/tuning.json` 是每個人自己的，不進 git。
