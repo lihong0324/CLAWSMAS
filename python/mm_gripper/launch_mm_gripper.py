@@ -57,6 +57,7 @@ if usd_context.get_stage() is None:
 shared_globals = {"__name__": "__main__"}
 for script_path in SCRIPT_FILES:
     print(f"\n========== 執行: {script_path} ==========")
+    shared_globals["__file__"] = script_path            # 讓腳本找得到同資料夾的模組（game_rules.py）
     with open(script_path, "r", encoding="utf-8") as f:
         exec(compile(f.read(), script_path, "exec"), shared_globals)
     for _ in range(5):
