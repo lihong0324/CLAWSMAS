@@ -419,6 +419,7 @@ class ControlOutput:
     hand: np.ndarray = field(default_factory=lambda: np.zeros(3))   # (右, 上, 前) m，已乘增益（搖桿模式 = 速度的積分）
     arm_vel: np.ndarray = field(default_factory=lambda: np.zeros(3))  # 搖桿模式：手臂速度 (右, 上, 前) m/s
     grip: dict = None
+    grasp: float = 0.0              # 食指 + 中指實際彎了多少（不套夾爪曲線），Isaac 端判斷「夾住」用
     cam_orbit: float = 0.0
     cam_zoom: float = 0.0
     waiting_right: bool = False     # 左手握著，但右手不在畫面裡
@@ -739,6 +740,13 @@ class GestureMapper:
         return {"right": r.palm_px if r.present and r.ready else None,
                 "left": l.palm if l.present and l.ready else None}
 
+    def grasp_level(self):
+        """食指 + 中指根部的彎曲度（把夾爪曲線還原回去）。夾爪曲線調多大，都是手指彎到一樣的程度就夾得住"""
+        g = float(np.mean([self.right.grip["A"][0], self.right.grip["B"][0]]))
+        if self.cfg.grip_mode != "simple" and self.cfg.grip_expo > 0:
+            g = g ** (1.0 / self.cfg.grip_expo)
+        return float(np.clip(g, 0.0, 1.0))
+
     def rate_offset(self, d):
         """手相對起點的位移 d（相機座標 m）-> 搖桿量 (右, 上, 前)，每軸 -1~1（已扣死區、套曲線）"""
         c = self.cfg
@@ -790,6 +798,7 @@ class GestureMapper:
             fwd = d[2] if c.depth_invert else -d[2]  # 手往鏡頭推（Z 變小）= 前
             out.hand = np.array([c.gain_xy * d[0], -c.gain_xy * d[1], c.gain_depth * fwd])
         out.grip = {j: r.grip[j].copy() for j in JAWS}
+        out.grasp = self.grasp_level()
         if l.mode == LEFT_CAMERA:
             out.cam_orbit, out.cam_zoom = float(l.value[0]), float(l.value[1])
         out.home_progress, out.event = home_progress, event

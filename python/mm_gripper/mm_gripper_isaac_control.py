@@ -99,8 +99,10 @@ MY_GRIP_DAMPING_RATIO = 0.05
 
 # ---- 夾取輔助 ----
 # 純物理夾取對手勢操作來說太嚴格（要對很準、閉合時容易把物體擠飛），這個專案是給小朋友玩的，所以：
-#   套住就夾住：夾爪閉合（三爪根部命令平均 >= MY_ASSIST_CLOSE）而且夾爪套在物體上，立刻夾住；沒有時間限制
-#   張開到 70% 才放下：閉合度 < MY_ASSIST_RELEASE（0.30）才放開
+#   套住就夾住：手握起來（食指 + 中指實際彎曲度，手勢端送的 grasp >= MY_ASSIST_CLOSE）而且夾爪套在物體上，立刻夾住；
+#     沒有時間限制。grasp 不套夾爪曲線：曲線調到 2.0 時三爪指令 = 彎曲度的平方，原本用指令判斷要彎到約 59% 才夾，
+#     手半握時夾爪看起來合起來了卻沒夾住（「很滑」）。舊版手勢端沒有 grasp 時退回用三爪根部指令平均
+#   有點黏：手要張開到 80% 才放下（grasp < MY_ASSIST_RELEASE = 0.20），握得不夠緊、手指抖一下都不會掉
 #   不能懸空夾：指尖要比物體頂面低 MY_ASSIST_MIN_OVERLAP 以上（夾爪真的套在物體上）才算；夾住之後物體要能
 #              進到三指中間，進不來（被手指擋在外面）就放掉，手張開過才能再夾一次
 # 手指仍然照常閉合、碰到物體（看起來是夾住的）。
@@ -109,7 +111,7 @@ MY_GRIP_DAMPING_RATIO = 0.05
 # 有一點重疊，物理引擎每一幀都會用很大的力推開，力全部落在手臂上，手臂越推越遠（headless 實測）
 MY_GRASP_ASSIST = True
 MY_ASSIST_CLOSE = 0.35        # 三爪根部命令平均 >= 這個值 = 夾
-MY_ASSIST_RELEASE = 0.30      # < 這個值 = 放開（夾爪張開到 70%）
+MY_ASSIST_RELEASE = 0.20      # < 這個值 = 放開（手張開到 80%）
 MY_ASSIST_CENTER_SEC = 0.1    # 拉到三指中間的時間常數
 MY_ASSIST_TAU = 0.05          # 物體追目標位置的時間常數 (s)，越小越「黏」
 MY_ASSIST_HANG = 0.02         # 物體頂面至少在 TCP 下方多少（手指近端連桿最低到 TCP 下方 1.6 cm）
@@ -118,7 +120,8 @@ MY_ASSIST_TIP_BELOW = 0.05    # 張開的指尖在 TCP 下方多少 (m)
 # 物體就吊在夾爪下面被帶走（懸空夾）
 MY_ASSIST_MIN_OVERLAP = 0.02
 MY_ASSIST_SETTLE_SEC = 0.8    # 夾住後給物體這麼久的時間滑進三指中間
-MY_ASSIST_HELD_TOL = 0.045    # 之後物體離三指中間超過這麼遠 = 沒有真的夾在手指中間 -> 放掉
+MY_ASSIST_HELD_TOL = 0.065    # 之後物體離三指中間超過這麼遠 = 沒有真的夾在手指中間 -> 放掉
+# （原本 0.045：偏 5 cm、手半握就抬起來時，物體還沒滑進中間就被放掉。headless 偏 0~6 cm × 半握 / 全握：28/30 -> 30/30）
 # 物體被卡住、離目標超過這麼遠就放開。要比 MY_ASSIST_RADIUS 大：物體在邊緣被夾住時常被手指擋著進不到正中間，
 # 原本 0.08 < 半徑 0.09，偏 8 cm 時會「夾住 -> 馬上掉」反覆好幾次（headless 實測）
 MY_ASSIST_LOST = 0.15
@@ -391,6 +394,7 @@ my = {
     "homing": False, "enabled": True, "telem_t": 0.0,
     # 夾爪：手勢給的 (t2, t3)，以及目前送出去的關節目標（度，經過速度限制）
     "grip_cmd": {j: np.zeros(2) for j in MY_JAW_JOINTS},
+    "grasp_cmd": None,             # 手勢端送的 grasp（手握多緊，不套夾爪曲線）；None = 舊版手勢端，用 grip_cmd 判斷
     "grip_target": {n: float(OPEN_POSITION.get(n, 0.0)) for n in _my_grip_names},
     # 夾取輔助：attached = (物體索引, 在 TCP 座標下的相對位置, 相對姿態, 上一步 TCP 位置) 或 None
     #           armed = 手指張開過才能再夾（避免握著拳把手伸過去就直接吸住）
@@ -640,7 +644,9 @@ def _my_grasp_assist(dt, tcp, rot):
     """三爪合到 MY_ASSIST_CLOSE 時，套在夾爪裡的物體固定跟著 TCP 走；張開到 MY_ASSIST_RELEASE 以下放下"""
     if not MY_GRASP_ASSIST:
         return
-    close = float(np.mean([my["grip_cmd"][j][0] for j in my["grip_cmd"]]))
+    close = my["grasp_cmd"]
+    if close is None:
+        close = float(np.mean([my["grip_cmd"][j][0] for j in my["grip_cmd"]]))
     release = min(MY_ASSIST_RELEASE, MY_ASSIST_CLOSE - 0.05)
     if close < release:
         my["assist_block"] = False                          # 手張開過了，可以再夾
@@ -671,7 +677,7 @@ def _my_grasp_assist(dt, tcp, rot):
         my["grab_ready"], my["grab_above"], my["attach_age"], my["attach_z"] = None, None, 0.0, float(tcp[2])
         print(f"[MY] 夾住 {MY_OBJECTS[best]['name']}（偏離中心 {best_h * 100:.1f} cm）")
         return
-    if close < release:                                    # 張開到 70% 才放下
+    if close < release:                                    # 張開到 80% 才放下
         _my_detach("夾爪張開")
         return
     i, rel_p, rel_q, last_tcp = att
@@ -885,6 +891,8 @@ def _my_poll_udp():
                 for j in my["grip_cmd"]:
                     if isinstance(grip.get(j), (list, tuple)) and len(grip[j]) >= 2:
                         my["grip_cmd"][j] = np.array([float(grip[j][0]), float(grip[j][1])])
+                grasp = msg.get("grasp")
+                my["grasp_cmd"] = float(grasp) if isinstance(grasp, (int, float)) else None
         _my_handle_event(msg)
 
 

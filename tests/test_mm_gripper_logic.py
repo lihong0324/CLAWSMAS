@@ -274,6 +274,22 @@ def test_thumb_jitter_is_suppressed_but_full_close_still_reaches_one():
     assert c.run(m, [right()], 60).grip["C"].max() == 0.0
 
 
+def test_grasp_level_ignores_grip_curve():
+    """夾爪曲線只改變手指看起來怎麼動：手彎到一樣的程度，送給 Isaac 判斷「夾住」的 grasp 都一樣
+    （夾住 / 放開的門檻 0.2~0.35 附近；彎很少時防抖死區讓反推回來的值偏差大一點，不影響判斷）"""
+    half = {"A": (45, 75), "B": (45, 75)}
+    vals = {}
+    for expo in (1.0, 2.0):
+        m, c = gl.GestureMapper(gl.MapperConfig(grip_expo=expo)), Clock()
+        out = c.run(m, [right(curl=half)], 30)
+        vals[expo] = (out.grip["A"][0], out.grasp)
+    assert vals[2.0][0] < vals[1.0][0] - 0.1                          # 曲線 2.0：夾爪指令小很多
+    assert vals[2.0][1] == pytest.approx(vals[1.0][1], abs=0.03)       # grasp 一樣
+    m, c = gl.GestureMapper(gl.MapperConfig(grip_expo=2.0)), Clock()
+    assert c.run(m, [right(curl=FIST, thumb=(1.0, 1.0))], 30).grasp > 0.9
+    assert c.run(m, [right()], 30).grasp < 0.05
+
+
 def test_index_maps_to_A_middle_to_B():
     m, c = gl.GestureMapper(), Clock()
     out = c.run(m, [right(curl={"A": (80, 150), "B": (0, 0)}, others_curl=(0, 0))], 30)
@@ -406,8 +422,9 @@ def test_protocol_roundtrip():
     assert back["clutch"] and back["clutch_id"] == 2 and back["hand"] == [0.1, -0.2, 0.3]
     assert back["grip"]["A"] == [0.5, 0.25] and back["cam_orbit"] == 0.5 and back["event"] == "home"
     assert "spread" not in back
-    none = proto.decode(proto.encode(proto.make_cmd(1, 1, False, 0, [0, 0, 0], None)))
-    assert none["grip"] is None
+    none = proto.decode(proto.encode(proto.make_cmd(1, 1, False, 0, [0, 0, 0], None, grasp=0.5)))
+    assert none["grip"] is None and "grasp" not in none            # 沒有夾爪資料就不送 grasp
+    assert proto.decode(proto.encode(proto.make_cmd(1, 1, False, 0, [0, 0, 0], grip, grasp=0.6)))["grasp"] == 0.6
     assert proto.decode(b"\xff\x00") is None
 
 

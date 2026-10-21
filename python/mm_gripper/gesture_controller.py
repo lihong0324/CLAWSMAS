@@ -188,7 +188,7 @@ class IsaacLink:
         clutch = out.clutch and not paused
         msg = proto.make_cmd(self.seq, self.sid, clutch, out.clutch_id, out.hand if clutch else np.zeros(3),
                              None if paused else out.grip, 0.0 if paused else out.cam_orbit, 0.0 if paused else out.cam_zoom,
-                             paused, event, self._event_id, params=params)
+                             paused, event, self._event_id, params=params, grasp=None if paused else out.grasp)
         try:
             self.sock.sendto(proto.encode(msg), self.addr)
         except OSError:

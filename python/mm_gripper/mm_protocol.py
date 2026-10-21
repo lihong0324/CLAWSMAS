@@ -18,6 +18,8 @@
 #                             A = 食指、B = 中指、C = 大拇指（手指通道；實際控制哪一爪見 Isaac 端的
 #                             MY_JAW_JOINTS：食指 = B 爪、中指 = A 爪）；null = 沒有新資料，Isaac 端維持原姿態
 #                             （A/B 爪的張開角度固定在三指 120° 對稱，由 Isaac 端設定，不經過協定）
+#    "grasp": 0.6,            食指 + 中指實際彎了多少（0~1，不套夾爪曲線），Isaac 端用來判斷「握拳 = 夾住」；
+#                             夾爪曲線只改變手指看起來怎麼動，不改變多用力握才夾得住。沒有這個欄位 = 用 grip 判斷
 #    "cam_orbit": ±1, "cam_zoom": ±1,   左手比食指：環繞 / 放大縮小（速度）
 #    "paused": false,
 #    "params": {"assist_radius": 0.09, ...} | 省略    專業模式調整的 Isaac 端參數（每個封包都帶，掉包也沒關係）
@@ -62,7 +64,7 @@ def _r(v, n=4):
 
 
 def make_cmd(seq, sid, clutch, clutch_id, hand, grip, cam_orbit=0.0, cam_zoom=0.0,
-             paused=False, event=None, event_id=0, params=None):
+             paused=False, event=None, event_id=0, params=None, grasp=None):
     msg = {
         "type": "cmd", "seq": int(seq), "t": time.time(), "sid": int(sid),
         "clutch": bool(clutch), "clutch_id": int(clutch_id),
@@ -73,6 +75,8 @@ def make_cmd(seq, sid, clutch, clutch_id, hand, grip, cam_orbit=0.0, cam_zoom=0.
     }
     if params:
         msg["params"] = {k: _r(v) for k, v in params.items()}
+    if grasp is not None and grip is not None:
+        msg["grasp"] = _r(grasp, 3)
     return msg
 
 
