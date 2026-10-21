@@ -33,6 +33,7 @@ from camera_source import DEFAULT_SOURCE, VideoRecorder
 from gesture_logic import (CALIB_PATH, LEFT_CLUTCH, Calibration, CalibrationSession, ControlOutput,
                            GestureMapper, MapperConfig)
 from tuning import MODE_PRO, Tuning
+from tutorial import Tutorial
 
 WINDOW = "MM Gesture Control"      # 視窗標題會加上實際用的後端，例如「MM Gesture Control - MediaPipe」
 SEND_PERIOD = 1.0 / proto.CMD_RATE_HZ
@@ -188,7 +189,7 @@ class IsaacLink:
         clutch = out.clutch and not paused
         msg = proto.make_cmd(self.seq, self.sid, clutch, out.clutch_id, out.hand if clutch else np.zeros(3),
                              None if paused else out.grip, 0.0 if paused else out.cam_orbit, 0.0 if paused else out.cam_zoom,
-                             paused, event, self._event_id, params=params)
+                             paused, event, self._event_id, params=params, grasp=None if paused else out.grasp)
         try:
             self.sock.sendto(proto.encode(msg), self.addr)
         except OSError:
@@ -274,6 +275,11 @@ def main():
     calib = None
     infer_ms = 0.0
     recorder = VideoRecorder()
+    tutorial = Tutorial()
+    default_cfg = build_config(args)        # 沒套存檔的設定 = 參數面板的「預設值」
+    if not tuning.tutorial_done:
+        tutorial.start()                    # 第一次玩：自動開始新手教學（按 T 跳過）
+        print("[教學] 第一次啟動，開始新手教學（按 T 跳過）")
 
     try:
         while True:
@@ -360,6 +366,9 @@ def main():
             link.poll()
 
             if new_frame:
+                if tutorial.update(out.clutch, link.telem if link.connected else None, now):
+                    tuning.set_tutorial_done()
+                    print("[教學] 完成")
                 game = (link.telem or {}).get("game") or {}
                 score = game.get("score")
                 if last_score is not None and score is not None and score > last_score:
@@ -380,8 +389,9 @@ def main():
                                                          "warning": calib.warning,
                                                          "total": len(calib.STEPS)},
                     "rec": recorder.elapsed(now) if recorder.active else None,
+                    "tutorial": tutorial.view(),
                     "mode": tuning.mode,
-                    "params": tuning.rows(cfg, link.telem if link.connected else None)
+                    "params": tuning.rows(cfg, link.telem if link.connected else None, default_cfg)
                     if tuning.mode == MODE_PRO else None,
                 }
                 shown = hud.draw(frame, mapper, out, info)
@@ -422,6 +432,14 @@ def main():
                     notice, notice_until = "錄影已存檔（路徑見終端機）", now + 3.0
                 else:
                     recorder.start(now)
+            elif key == ord("t"):
+                if tutorial.active:
+                    tutorial.stop()
+                    tuning.set_tutorial_done()
+                    print("[教學] 跳過")
+                else:
+                    tutorial.start(link.telem if link.connected else None)
+                    print("[教學] 重新開始")
             elif key == ord("p"):
                 print(f"[狀態] {'專業' if tuning.toggle_mode() == MODE_PRO else '遊玩'}模式")
             elif key == ord("k"):

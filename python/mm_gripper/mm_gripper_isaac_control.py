@@ -19,9 +19,12 @@
 # 前置需求：mm_gripper_setup.py 已經跑過，而且在 Play 狀態。
 # ============================================================
 
+import importlib
 import json
 import math
+import os
 import socket
+import sys
 import time
 
 import numpy as np
@@ -32,6 +35,22 @@ import omni.usd
 from pxr import Gf, Usd, UsdGeom, Vt
 
 from isaacsim.core.prims import SingleRigidPrim
+
+
+def _my_code_dir():
+    """這個檔案所在的資料夾：launch_mm_gripper.py 執行時有 __file__；貼進 Script Editor 時沒有，
+    改用場景檔的位置（mm_demo.usd 在 repo 最外層，程式在 python/mm_gripper/）"""
+    f = globals().get("__file__")
+    if f and os.path.isfile(f):
+        return os.path.dirname(os.path.abspath(f))
+    url = omni.usd.get_context().get_stage_url() or ""
+    return os.path.join(os.path.dirname(url.replace("file:", "", 1)), "python", "mm_gripper")
+
+
+if _my_code_dir() not in sys.path:
+    sys.path.insert(0, _my_code_dir())
+import game_rules as rules  # noqa: E402  遊戲 / 夾取的純邏輯（有單元測試）
+rules = importlib.reload(rules)             # Script Editor 重跑時拿到最新版
 
 # ------------------------------------------------------------
 # 0. 參數
@@ -47,6 +66,12 @@ MY_FOLLOW_TAU = 0.06          # 目標點追手的時間常數 (s)：再加一�
 MY_MAX_LEAD = 0.12            # 末端離目標超過這麼遠才把目標拉回（保險）
 MY_STALL_LEAD = 0.03          # 末端落後目標超過這麼多 = 跟不上 -> 該方向停止推進、回報「到達邊界」
 MY_HOME_SPEED = 0.25
+# 靠近減速：張開的指尖離物體 / 桌面 MY_SLOW_FAR 以內、而且還在靠近時，手臂跟手的比例逐漸降到 MY_SLOW_MIN
+# （MY_SLOW_NEAR 以內就是最慢）；往外離開時一律全速。快速撞上物體會穿模，最後對準也比較好對
+MY_SLOW_NEAR = 0.015
+MY_SLOW_FAR = 0.08
+MY_SLOW_MIN = 0.4
+MY_FINGER_R = 0.075           # 夾爪張開時指尖圍成的圓半徑 (m)
 
 _TABLE_Z = float(MY_TABLE["z"]) if "MY_TABLE" in globals() else 0.12
 # 工作空間（TCP）：最低點讓張開的指尖剛好在桌面上方（指尖比 TCP 低約 5 cm）
@@ -99,8 +124,10 @@ MY_GRIP_DAMPING_RATIO = 0.05
 
 # ---- 夾取輔助 ----
 # 純物理夾取對手勢操作來說太嚴格（要對很準、閉合時容易把物體擠飛），這個專案是給小朋友玩的，所以：
-#   套住就夾住：夾爪閉合（三爪根部命令平均 >= MY_ASSIST_CLOSE）而且夾爪套在物體上，立刻夾住；沒有時間限制
-#   張開到 70% 才放下：閉合度 < MY_ASSIST_RELEASE（0.30）才放開
+#   套住就夾住：手握起來（食指 + 中指實際彎曲度，手勢端送的 grasp >= MY_ASSIST_CLOSE）而且夾爪套在物體上，立刻夾住；
+#     沒有時間限制。grasp 不套夾爪曲線：曲線調到 2.0 時三爪指令 = 彎曲度的平方，原本用指令判斷要彎到約 59% 才夾，
+#     手半握時夾爪看起來合起來了卻沒夾住（「很滑」）。舊版手勢端沒有 grasp 時退回用三爪根部指令平均
+#   有點黏：手要張開到 80% 才放下（grasp < MY_ASSIST_RELEASE = 0.20），握得不夠緊、手指抖一下都不會掉
 #   不能懸空夾：指尖要比物體頂面低 MY_ASSIST_MIN_OVERLAP 以上（夾爪真的套在物體上）才算；夾住之後物體要能
 #              進到三指中間，進不來（被手指擋在外面）就放掉，手張開過才能再夾一次
 # 手指仍然照常閉合、碰到物體（看起來是夾住的）。
@@ -109,7 +136,7 @@ MY_GRIP_DAMPING_RATIO = 0.05
 # 有一點重疊，物理引擎每一幀都會用很大的力推開，力全部落在手臂上，手臂越推越遠（headless 實測）
 MY_GRASP_ASSIST = True
 MY_ASSIST_CLOSE = 0.35        # 三爪根部命令平均 >= 這個值 = 夾
-MY_ASSIST_RELEASE = 0.30      # < 這個值 = 放開（夾爪張開到 70%）
+MY_ASSIST_RELEASE = 0.20      # < 這個值 = 放開（手張開到 80%）
 MY_ASSIST_CENTER_SEC = 0.1    # 拉到三指中間的時間常數
 MY_ASSIST_TAU = 0.05          # 物體追目標位置的時間常數 (s)，越小越「黏」
 MY_ASSIST_HANG = 0.02         # 物體頂面至少在 TCP 下方多少（手指近端連桿最低到 TCP 下方 1.6 cm）
@@ -118,7 +145,8 @@ MY_ASSIST_TIP_BELOW = 0.05    # 張開的指尖在 TCP 下方多少 (m)
 # 物體就吊在夾爪下面被帶走（懸空夾）
 MY_ASSIST_MIN_OVERLAP = 0.02
 MY_ASSIST_SETTLE_SEC = 0.8    # 夾住後給物體這麼久的時間滑進三指中間
-MY_ASSIST_HELD_TOL = 0.045    # 之後物體離三指中間超過這麼遠 = 沒有真的夾在手指中間 -> 放掉
+MY_ASSIST_HELD_TOL = 0.065    # 之後物體離三指中間超過這麼遠 = 沒有真的夾在手指中間 -> 放掉
+# （原本 0.045：偏 5 cm、手半握就抬起來時，物體還沒滑進中間就被放掉。headless 偏 0~6 cm × 半握 / 全握：28/30 -> 30/30）
 # 物體被卡住、離目標超過這麼遠就放開。要比 MY_ASSIST_RADIUS 大：物體在邊緣被夾住時常被手指擋著進不到正中間，
 # 原本 0.08 < 半徑 0.09，偏 8 cm 時會「夾住 -> 馬上掉」反覆好幾次（headless 實測）
 MY_ASSIST_LOST = 0.15
@@ -155,6 +183,13 @@ MY_SHOW_TARGET_MARKER = False  # 目標點小球（夾爪中間那顆）：小�
 MY_SHOW_DROP_RING = True       # 夾爪正下方的落點圓圈：灰 = 還不能夾、綠 = 物體在夾爪範圍內，握拳就能夾
 MY_RING_COLOR_IDLE = (0.55, 0.53, 0.50)
 MY_RING_COLOR_READY = (0.45, 0.80, 0.45)
+# 物體外框：夾爪對準（可以夾，落點圓圈變綠）的物體 = 綠框、夾著的物體 = 琥珀色框（RGBA）。
+# 白框試過：夾爪是白色、畫面偏亮，headless 截圖幾乎看不到
+# 外框粗細是 Isaac 的全域設定 /persistent/app/viewport/outline/width（預設 2 像素；會存進 Isaac 的使用者設定，
+# 平常選取物件的外框也會跟著變，所以這裡不改）
+MY_SHOW_OUTLINE = True
+MY_OUTLINE_READY = (0.45, 0.80, 0.45, 1.0)
+MY_OUTLINE_HELD = (1.0, 0.62, 0.05, 1.0)
 MY_SHOW_WORKSPACE = True
 MY_MARKER_ROOT = "/World/mm_gripper/markers"
 
@@ -391,11 +426,13 @@ my = {
     "homing": False, "enabled": True, "telem_t": 0.0,
     # 夾爪：手勢給的 (t2, t3)，以及目前送出去的關節目標（度，經過速度限制）
     "grip_cmd": {j: np.zeros(2) for j in MY_JAW_JOINTS},
+    "grasp_cmd": None,             # 手勢端送的 grasp（手握多緊，不套夾爪曲線）；None = 舊版手勢端，用 grip_cmd 判斷
     "grip_target": {n: float(OPEN_POSITION.get(n, 0.0)) for n in _my_grip_names},
     # 夾取輔助：attached = (物體索引, 在 TCP 座標下的相對位置, 相對姿態, 上一步 TCP 位置) 或 None
     #           armed = 手指張開過才能再夾（避免握著拳把手伸過去就直接吸住）
     #           assist_block = 剛剛沒夾好被放掉：手張開過才能再夾
     "attached": None, "grab_ready": None, "grab_above": None, "assist_block": False, "attach_age": 0.0,
+    "slow": 1.0,                   # 靠近減速：這一步手臂跟手的比例（1 = 沒有減速）
     "attach_z": 0.0,
     "game": {"state": "off", "score": 0, "elapsed": 0.0, "started": False, "held": None,
              "settle": {}, "fallen": {}},
@@ -640,7 +677,9 @@ def _my_grasp_assist(dt, tcp, rot):
     """三爪合到 MY_ASSIST_CLOSE 時，套在夾爪裡的物體固定跟著 TCP 走；張開到 MY_ASSIST_RELEASE 以下放下"""
     if not MY_GRASP_ASSIST:
         return
-    close = float(np.mean([my["grip_cmd"][j][0] for j in my["grip_cmd"]]))
+    close = my["grasp_cmd"]
+    if close is None:
+        close = float(np.mean([my["grip_cmd"][j][0] for j in my["grip_cmd"]]))
     release = min(MY_ASSIST_RELEASE, MY_ASSIST_CLOSE - 0.05)
     if close < release:
         my["assist_block"] = False                          # 手張開過了，可以再夾
@@ -671,7 +710,7 @@ def _my_grasp_assist(dt, tcp, rot):
         my["grab_ready"], my["grab_above"], my["attach_age"], my["attach_z"] = None, None, 0.0, float(tcp[2])
         print(f"[MY] 夾住 {MY_OBJECTS[best]['name']}（偏離中心 {best_h * 100:.1f} cm）")
         return
-    if close < release:                                    # 張開到 70% 才放下
+    if close < release:                                    # 張開到 80% 才放下
         _my_detach("夾爪張開")
         return
     i, rel_p, rel_q, last_tcp = att
@@ -727,22 +766,18 @@ def _my_place_object(i, xy):
 
 
 def _my_in_goal(p, size_z=0.0):
-    """物體中心在籃子內側，而且底部低於籃子口（夾著停在籃子正上方不算）"""
-    inside = np.all(np.abs(p[:2] - MY_GOAL["center"]) < MY_GOAL["half"])
-    return bool(inside and p[2] - size_z / 2 < _TABLE_Z + MY_GOAL.get("height", 0.0) + 0.01)
+    return rules.in_basket(p, size_z, MY_GOAL, _TABLE_Z)
 
 
 def _my_near_basket(xy, r):
-    """半徑 r 的物體放在 xy 會不會壓到籃子（含牆）"""
-    reach = MY_GOAL["half"] + MY_GOAL.get("wall", 0.0) + r + 0.01
-    return bool(np.all(np.abs(np.asarray(xy) - MY_GOAL["center"]) < reach))
+    return rules.near_basket(xy, r, MY_GOAL)
 
 
 def _my_spawn_xy(i, tcp, others):
     for _ in range(200):
         xy = _my_rng.uniform(MY_SPAWN_MIN, MY_SPAWN_MAX)
         p = np.array([xy[0], xy[1], _TABLE_Z + 0.05])
-        if _my_near_basket(xy, np.linalg.norm(MY_OBJECTS[i]["size"][:2]) / 2) or np.linalg.norm(xy - tcp[:2]) < 0.12:
+        if _my_near_basket(xy, rules.footprint_radius(MY_OBJECTS[i])) or np.linalg.norm(xy - tcp[:2]) < 0.12:
             continue
         if any(np.linalg.norm(xy - q[:2]) < 0.17 for k, q in enumerate(others) if k != i):
             continue
@@ -885,6 +920,8 @@ def _my_poll_udp():
                 for j in my["grip_cmd"]:
                     if isinstance(grip.get(j), (list, tuple)) and len(grip[j]) >= 2:
                         my["grip_cmd"][j] = np.array([float(grip[j][0]), float(grip[j][1])])
+                grasp = msg.get("grasp")
+                my["grasp_cmd"] = float(grasp) if isinstance(grasp, (int, float)) else None
         _my_handle_event(msg)
 
 
@@ -914,6 +951,7 @@ def _my_send_telem(tcp):
         "attached": MY_OBJECTS[my["attached"][0]]["name"] if my["attached"] is not None else None,
         "grab_above": MY_OBJECTS[my["grab_above"]]["name"] if my["grab_above"] is not None else None,
         "assist_block": bool(my["assist_block"]),
+        "slow": round(float(my["slow"]), 2),
         "params": {k: round(float(globals()[v[0]]), 4) for k, v in MY_TUNABLE.items()},
         "param_defaults": MY_PARAM_DEFAULTS,
         "game": {"state": g["state"], "score": g["score"], "elapsed": round(g["elapsed"], 1), "held": g["held"],
@@ -959,6 +997,7 @@ def _my_follow_hand(dt):
     if not (alive and c["clutch"] and my["enabled"]):
         my["last_hand"] = None
         my["pending"][:] = 0.0
+        my["slow"] = 1.0
         return np.zeros(3)
     hand = np.asarray(c["hand"], dtype=float)
     if my["clutch_id"] != c["clutch_id"] or my["last_hand"] is None:
@@ -970,12 +1009,66 @@ def _my_follow_hand(dt):
     my["last_hand"] = hand
     if np.any(d):
         fwd, right = _my_control_axes()
-        my["pending"] += d[0] * right + d[1] * np.array([0.0, 0.0, 1.0]) + d[2] * fwd
+        dw = d[0] * right + d[1] * np.array([0.0, 0.0, 1.0]) + d[2] * fwd
+        my["slow"] = _my_approach_scale(my["target_pos"] + my["pending"], dw)
+        my["pending"] += dw * my["slow"]
     step = my["pending"] * min(1.0, dt / max(MY_FOLLOW_TAU, 1e-3))
     n = np.linalg.norm(step)
     if n > MY_MAX_SPEED * dt:
         step *= MY_MAX_SPEED * dt / n
     return step
+
+
+def _my_obstacles():
+    """靠近減速要避開的物體（夾著的那個跟著夾爪走，不算）：[(中心 xy, 外接圓半徑, 頂面 z), ...]"""
+    pos, quat = my_objects_view.get_world_poses()
+    pos = np.asarray(pos, dtype=float).reshape(-1, 3)
+    quat = np.asarray(quat, dtype=float).reshape(-1, 4)
+    held = my["attached"][0] if my["attached"] is not None else None
+    return [(pos[i][:2], rules.footprint_radius(o), _my_object_top(i, pos[i], quat[i]))
+            for i, o in enumerate(MY_OBJECTS) if i != held]
+
+
+def _my_approach_scale(p, dw):
+    """目標點從 p 往 dw 移動：離障礙物越近、而且還在靠近，比例越小（離開時 1）"""
+    obs = _my_obstacles()
+    clr = lambda q: rules.clearance(q, MY_ASSIST_TIP_BELOW, MY_FINGER_R, obs, _TABLE_Z)  # noqa: E731
+    return rules.approach_scale(clr(p), clr(p + dw), MY_SLOW_NEAR, MY_SLOW_FAR, MY_SLOW_MIN)
+
+
+def _my_outline_group(key, rgba):
+    """外框用 Kit 的「選取外框」，每種顏色一個 selection group（Kit 沒有取消註冊，重跑腳本時沿用同一個）"""
+    groups = globals().setdefault("_my_outline_groups", {})
+    if key not in groups:
+        groups[key] = _my_usd_ctx.register_selection_group()
+    if groups[key]:
+        _my_usd_ctx.set_selection_group_outline_color(groups[key], rgba)
+        _my_usd_ctx.set_selection_group_shade_color(groups[key], (0.0, 0.0, 0.0, 0.0))    # 只要外框，物體顏色不變
+    return groups[key]
+
+
+def _my_update_outlines():
+    """夾爪對準（可以夾）的物體、夾著的物體加外框。點選 viewport 會把 group 重設成 0，所以每秒再設一次"""
+    att = my["attached"][0] if my["attached"] is not None else None
+    states = rules.outline_states(len(MY_OBJECTS), att, my["grab_ready"])
+    now = time.monotonic()
+    refresh = now - my.get("outline_t", -1e9) > 1.0
+    for i, (o, st) in enumerate(zip(MY_OBJECTS, states)):
+        if refresh or _my_outline_state.get(i) != st:
+            _my_outline_state[i] = st
+            _my_usd_ctx.set_selection_group(_my_outline_gid.get(st, 0), o["path"])
+    if refresh:
+        my["outline_t"] = now
+
+
+_my_usd_ctx = omni.usd.get_context()
+_my_outline_state = {}
+_my_outline_gid = {"idle": 0}
+if MY_SHOW_OUTLINE:
+    import carb.settings
+    carb.settings.get_settings().set("/app/viewport/outline/enabled", True)   # viewport「顯示選取外框」要開著
+    _my_outline_gid["ready"] = _my_outline_group("ready", MY_OUTLINE_READY)
+    _my_outline_gid["held"] = _my_outline_group("held", MY_OUTLINE_HELD)
 
 
 def _my_recover_from_nan():
@@ -1101,6 +1194,8 @@ def _my_step(dt):
         _my_game_step(dt, tcp)
     _my_set_pos(_my_target_prim, my["target_pos"])
     _my_update_ring(tcp)
+    if MY_SHOW_OUTLINE:
+        _my_update_outlines()
 
     now = time.monotonic()
     if now - my["telem_t"] >= 1.0 / MY_TELEM_HZ:

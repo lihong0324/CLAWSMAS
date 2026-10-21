@@ -245,13 +245,18 @@ class Hud:
         pad = int(18 * s)
         cv2.line(img, (x0, 0), (x0, h), SHADE, max(1, int(2 * s)))
         self.text.put(img, "參數調整", (x0 + pad, int(26 * s)), 22 * s, IVORY, "lm", weight="regular")
-        self.text.put(img, "用滑鼠按 − / ＋，自動存檔", (x0 + pad, int(58 * s)), 13 * s, STONE, "lm")
+        self.text.put(img, "用滑鼠按 − / ＋，自動存檔；黃色標題 = 改過（跟預設不同）", (x0 + pad, int(58 * s)), 13 * s, STONE,
+                      "lm")
         rows = info.get("params") or []
         bw, bh = int(46 * s), int(30 * s)
         y = int(84 * s)
         row_h = int(min(64 * s, (h - y - int(70 * s)) / max(len(rows), 1)))     # 列數多的時候擠一點，按鈕不會超出畫面
-        for key, label, value, enabled in rows:
-            self.text.put(img, label, (x0 + pad, y + int(12 * s)), 15 * s, IVORY if enabled else STONE, "lm")
+        for key, label, value, enabled, default in rows:
+            # 跟預設值不一樣：標題變色，右邊寫預設值（存檔裡的舊值會一直蓋掉程式的預設值，要看得出來）
+            self.text.put(img, label, (x0 + pad, y + int(12 * s)), 15 * s,
+                          (SAND if default else IVORY) if enabled else STONE, "lm")
+            if default:
+                self.text.put(img, f"預設 {default}", (x0 + side - pad, y + int(12 * s)), 12 * s, STONE, "rm")
             by = y + int(26 * s)
             self._button(img, (x0 + pad, by, x0 + pad + bw, by + bh), "−", ("param", key, -1), s, enabled=enabled, size=20)
             self._button(img, (x0 + side - pad - bw, by, x0 + side - pad, by + bh), "＋", ("param", key, 1), s,
@@ -510,11 +515,11 @@ class Hud:
     def _draw_bottom_bar(self, img, info, w, h, s, pro=True):
         y = h - int(18 * s)
         if pro:
-            hint = "空白 暫停　H 回原位　C 視角　R 重來　O 張開　G 鎖夾爪　K 校正　V 錄影　P 模式　Q 離開"
+            hint = "空白 暫停　H 回原位　C 視角　R 重來　O 張開　G 鎖夾爪　K 校正　V 錄影　T 教學　P 模式　Q 離開"
             if w / s >= 1200:                                # 16:9 才放得下
                 hint += "　·　雙手張開舉高 = 回原位"
         else:
-            hint = "H 回原位　R 重來　O 張開夾爪　空白 暫停　P 專業模式　Q 離開"
+            hint = "H 回原位　R 重來　O 張開夾爪　T 教學　空白 暫停　P 專業模式　Q 離開"
         self.text.put(img, hint, (int(16 * s), y), 14 * s, IVORY, "lm")
         telem = info.get("telem")
         if telem and pro:
@@ -600,6 +605,35 @@ class Hud:
                           ((x0 + x1) // 2 + int(20 * s), y1 + int(34 * s)), 14 * s, STONE, "cm")
 
     # ---- 中央訊息 -------------------------------------------------------
+    def _draw_tutorial(self, img, tut, w, h, s, pro):
+        """新手教學：第幾步 + 要做什麼 + 小提示。放在畫面下方（專業模式在左下 / 右下兩個框中間）；
+        放不下（4:3 畫面）就放在左下框上面、右手圓圈的左邊，不要蓋住右手要放的圓圈"""
+        bw, bh = int(520 * s), int(96 * s)
+        lo, hi = (int(340 * s), w - int(392 * s)) if pro else (0, w)
+        y1 = h - int(46 * s)
+        if hi - lo >= bw + int(16 * s):
+            x0 = (lo + hi) // 2 - bw // 2
+        else:
+            ring_left = int(self.cfg.home_right[0] * w - self.cfg.home_radius * h)
+            x0, y1 = int(12 * s), h - int(260 * s)
+            bw = max(min(bw, ring_left - x0 - int(24 * s)), int(300 * s))
+        cx, y0 = x0 + bw // 2, y1 - bh
+        overlay = img.copy()
+        cv2.rectangle(overlay, (x0, y0), (x0 + bw, y1), BG, -1)
+        cv2.addWeighted(overlay, 0.85, img, 0.15, 0, dst=img)
+        col = SAGE if tut["done"] else SAND
+        cv2.rectangle(img, (x0, y0), (x0 + bw, y1), col, max(1, int(2 * s)), cv2.LINE_AA)
+        pad = int(16 * s)
+        self.text.put(img, f"新手教學 {tut['index']} / {tut['total']}", (x0 + pad, y0 + int(20 * s)), 15 * s, col, "lm",
+                      weight="regular")
+        for k in range(tut["total"]):                      # 進度點
+            done = k < tut["index"] - 1 or tut["done"]
+            cv2.circle(img, (x0 + bw - pad - int((tut["total"] - 1 - k) * 18 * s), y0 + int(20 * s)), max(3, int(5 * s)),
+                       col if done or k == tut["index"] - 1 else STONE, -1 if done else max(1, int(2 * s)), cv2.LINE_AA)
+        self.text.put(img, tut["title"], (cx, y0 + int(52 * s)), 26 * s, IVORY, "cm", weight="regular")
+        tail = "" if tut["done"] else "　（T 跳過）"
+        self.text.put(img, tut["hint"] + tail, (cx, y0 + int(80 * s)), 15 * s, STONE, "cm")
+
     def _draw_center_messages(self, img, out, info, w, h, s):
         c = (w // 2, h // 2)
         calib = info.get("calib")
@@ -628,8 +662,13 @@ class Hud:
             grab = ("可以夾了：握拳！", SAND)
         elif telem.get("grab_above"):
             grab = ("再往下一點，套住物體才能夾", IVORY)
-        if grab:
+        tut = info.get("tutorial")
+        if tut:
+            self._draw_tutorial(img, tut, w, h, s, info.get("mode", "pro") == "pro")
+        elif grab:                                         # 教學中不另外顯示（教學那一行已經在講同一件事）
             self.text.put(img, grab[0], (c[0], h - int(280 * s)), 26 * s, grab[1], "cm", weight="regular")
+        elif telem.get("slow", 1.0) < 0.9:
+            self.text.put(img, "靠近物體：手臂放慢", (c[0], h - int(280 * s)), 20 * s, STONE, "cm")
         if out.home_progress > 0:
             R = int(54 * s)
             cv2.circle(img, c, R, STONE, max(1, int(2 * s)), cv2.LINE_AA)
