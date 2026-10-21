@@ -1,0 +1,119 @@
+# ============================================================
+# 新手教學：一步一步帶著玩一次（純邏輯，不碰相機 / OpenCV，可離線測試）
+#
+# 每一步看手勢端的離合狀態和 Isaac 端的遙測判斷有沒有做到，做到了自動進下一步；
+# 做到一半失敗（物體掉了、夾爪移開了）就退回前面的步驟重來。第一次啟動自動開始，按 T 跳過 / 重新開始。
+# ============================================================
+
+import numpy as np
+
+STEPS = (
+    ("把右手放到右邊的圓圈裡", "手臂會開始跟著你的手移動"),
+    ("移動手臂，讓夾爪到物體正上方", "手往左右、上下、前後移動試試看"),
+    ("手往下，讓夾爪套住物體", "桌上的圓圈變綠色、物體出現綠框 = 套好了"),
+    ("握拳，把物體夾起來", "物體變成橘色框 = 夾住了"),
+    ("抬起來，移到籃子上方", "握著拳不要放開"),
+    ("手張開，把物體放進籃子", "放進去就得分"),
+)
+DONE_SEC = 3.0          # 完成畫面顯示多久
+LOST_SEC = 0.8          # 條件不見超過這麼久才退回前面的步驟（短暫抖一下不算）
+DROP_WAIT_SEC = 3.0     # 張開手之後等多久還沒得分 = 沒放進去
+
+
+class Tutorial:
+    def __init__(self):
+        self.active = False
+        self.step = 0
+        self.done_t = None       # 完成的時間（顯示「完成」用）
+        self._lost_t = None
+        self._score0 = 0
+        self._drop_t = None
+        self._clutch = False
+
+    def start(self, telem=None):
+        self.active, self.step, self.done_t = True, 0, None
+        self._lost_t = self._drop_t = None
+        self._score0 = _score(telem)
+
+    def stop(self):
+        self.active, self.done_t = False, None
+
+    def update(self, clutch, telem, now):
+        """每一幀呼叫。回傳 True = 這一幀剛完成整個教學（呼叫端存檔「教過了」）"""
+        if self.done_t is not None and now - self.done_t > DONE_SEC:
+            self.done_t = None
+        if not self.active:
+            return False
+        self._clutch = clutch
+        t = telem or {}
+        if self.step >= 3 and _score(t) > self._score0:       # 動作比較快、一口氣放進去了也算
+            self.active, self.done_t = False, now
+            return True
+        if self.step > 0 and not clutch:                     # 手暫時離開畫面：停在這一步，放回圓圈就繼續
+            return False
+        above = t.get("grab_above") is not None
+        ready = t.get("grab_ready") is not None
+        held = t.get("attached") is not None or bool((t.get("game") or {}).get("held"))
+        step = self.step
+        if step == 0:
+            self._advance(clutch)
+        elif step == 1:
+            self._advance(above or ready or held)
+        elif step == 2:
+            self._advance(ready or held) or self._fallback(above, now, 1)
+        elif step == 3:
+            self._advance(held) or self._fallback(ready or above, now, 1)
+        elif step == 4:
+            self._advance(held and _over_basket(t)) or self._fallback(held, now, 1)
+        elif step == 5:
+            if held or _over_basket(t):
+                self._drop_t = None
+            elif self._drop_t is None:
+                self._drop_t = now
+            elif now - self._drop_t > DROP_WAIT_SEC:
+                self.step, self._drop_t = 1, None           # 沒放進籃子：重新夾一次
+        return False
+
+    def _advance(self, ok):
+        if ok:
+            self.step += 1
+            self._lost_t = None
+            if self.step == len(STEPS) - 1:
+                self._drop_t = None
+        return ok
+
+    def _fallback(self, keep, now, to_step):
+        """前一步的條件不見了（夾爪移開、物體掉了）超過 LOST_SEC：退回 to_step"""
+        if keep:
+            self._lost_t = None
+        elif self._lost_t is None:
+            self._lost_t = now
+        elif now - self._lost_t > LOST_SEC:
+            self.step, self._lost_t = to_step, None
+        return False
+
+    def view(self):
+        """HUD 要畫的內容；None = 不顯示"""
+        if self.active:
+            title, hint = STEPS[self.step]
+            if self.step > 0 and not self._clutch:
+                title, hint = "把右手放回右邊的圓圈", "放回去就從這一步繼續"
+            return {"index": self.step + 1, "total": len(STEPS), "title": title, "hint": hint, "done": False}
+        if self.done_t is not None:
+            return {"index": len(STEPS), "total": len(STEPS), "title": "完成！你已經會玩了",
+                    "hint": "按 T 可以再看一次教學", "done": True}
+        return None
+
+
+def _score(telem):
+    return int(((telem or {}).get("game") or {}).get("score") or 0)
+
+
+def _over_basket(telem):
+    """夾爪（TCP）在籃子正上方"""
+    game = telem.get("game") or {}
+    goal, tcp = game.get("goal"), telem.get("tcp")
+    if not goal or tcp is None:
+        return False
+    gx, gy, half = goal
+    return bool(np.all(np.abs(np.asarray(tcp[:2], dtype=float) - (gx, gy)) < half))

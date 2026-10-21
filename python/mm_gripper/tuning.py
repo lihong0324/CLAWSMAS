@@ -40,7 +40,7 @@ class Param:
         if self.choices:
             return dict(self.choices).get(value, str(value))
         num = f"{value * self.scale:.{self.digits}f}"
-        return f"×{num}" if self.unit == "×" else f"{num} {self.unit}"
+        return f"×{num}" if self.unit == "×" else f"{num} {self.unit}".rstrip()
 
 
 PARAMS = (
@@ -68,6 +68,7 @@ class Tuning:
         self.path = path
         self.mode = MODE_PLAY
         self.values = {}                # 調過的參數 key -> 值（沒調過的不在裡面）
+        self.tutorial_done = False      # 新手教學看過了（第一次啟動才自動開始）
         self.load()
 
     # ---- 存檔 ----
@@ -79,6 +80,7 @@ class Tuning:
                 data = json.load(f)
             if data.get("mode") in MODES:
                 self.mode = data["mode"]
+            self.tutorial_done = bool(data.get("tutorial_done", False))
             for key, val in (data.get("params") or {}).items():
                 p = BY_KEY.get(key)
                 if p is not None and p.choices:
@@ -95,7 +97,8 @@ class Tuning:
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             with open(self.path, "w", encoding="utf-8") as f:
-                json.dump({"mode": self.mode, "params": self.values}, f, indent=2, ensure_ascii=False)
+                json.dump({"mode": self.mode, "tutorial_done": self.tutorial_done, "params": self.values}, f,
+                          indent=2, ensure_ascii=False)
         except OSError as e:
             print(f"[參數] 存檔失敗（{e}）")
 
@@ -108,6 +111,11 @@ class Tuning:
     def set_mode(self, mode):
         if mode in MODES and mode != self.mode:
             self.mode = mode
+            self.save()
+
+    def set_tutorial_done(self, done=True):
+        if done != self.tutorial_done:
+            self.tutorial_done = done
             self.save()
 
     def toggle_mode(self):
@@ -181,12 +189,24 @@ class Tuning:
                 self.values[p.key] = float(isaac_defaults[p.key])
         self.save()
 
-    def rows(self, cfg, telem=None):
-        """參數面板要畫的每一列：(key, 標題, 顯示的值, 能不能調)"""
+    def default(self, key, default_cfg=None, telem=None):
+        """預設值：手勢端看 MapperConfig()，Isaac 端看遙測回報的 param_defaults；不知道就回傳 None"""
+        p = BY_KEY[key]
+        if p.where == "local":
+            return None if default_cfg is None else getattr(default_cfg, key)
+        d = ((telem or {}).get("param_defaults") or {}).get(key)
+        return None if d is None else float(d)
+
+    def rows(self, cfg, telem=None, default_cfg=None):
+        """參數面板要畫的每一列：(key, 標題, 顯示的值, 能不能調, 預設值的文字或 None)
+        最後一欄只有「跟預設值不一樣」時才有值：存檔裡調過的值會一直蓋掉程式的預設值，
+        程式改了預設值也不會生效，面板上標出來才看得到（例如夾爪曲線存成 2.0，夾取門檻跟著變嚴）"""
         out = []
         for p in PARAMS:
             if p.arm_mode is not None and p.arm_mode != getattr(cfg, "arm_mode", None):
                 continue                            # 另一種手臂控制方式的參數：先不顯示
             v = self.value(p.key, cfg, telem)
-            out.append((p.key, p.label, p.text(v), v is not None))
+            d = self.default(p.key, default_cfg, telem)
+            changed = v is not None and d is not None and (v != d if p.choices else abs(float(v) - float(d)) > 1e-6)
+            out.append((p.key, p.label, p.text(v), v is not None, p.text(d) if changed else None))
         return out

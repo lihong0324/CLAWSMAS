@@ -838,12 +838,12 @@ def test_tuning_isaac_params_follow_telemetry():
     msg = proto.decode(proto.encode(proto.make_cmd(1, 2, False, 0, np.zeros(3), None, params=t.isaac_params())))
     assert msg["params"]["assist_radius"] == pytest.approx(0.08)
     assert "params" not in proto.make_cmd(1, 2, False, 0, np.zeros(3), None)
-    rows = dict((k, (text, ok)) for k, _, text, ok in t.rows(cfg, telem))
+    rows = dict((k, (text, ok)) for k, _, text, ok, _ in t.rows(cfg, telem))
     assert rows["assist_radius"] == ("9 cm", True) and rows["assist_close"] == ("—", False)
     assert rows["arm_mode"] == ("搖桿（越遠越快）", True) and rows["rate_speed"] == ("15 cm/s", True)
     assert "gain_xy" not in rows                                            # 搖桿模式不顯示位置對應的倍率
     cfg.arm_mode = "position"
-    rows = dict((k, (text, ok)) for k, _, text, ok in t.rows(cfg, telem))
+    rows = dict((k, (text, ok)) for k, _, text, ok, _ in t.rows(cfg, telem))
     assert rows["gain_xy"] == ("×0.70", True) and "rate_speed" not in rows
     t.adjust("gain_xy", +1, cfg)
     t.reset(cfg, gl.MapperConfig(), telem=telem)                                                   # 恢復預設值

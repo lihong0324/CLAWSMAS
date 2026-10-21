@@ -1,4 +1,4 @@
-# 離線測試 python/mm_gripper 的 Isaac 端遊戲規則（game_rules.py）
+# 離線測試 python/mm_gripper 的 Isaac 端遊戲規則（game_rules.py）、新手教學（tutorial.py）、參數面板的預設值標記
 #   python -m pytest tests/test_mm_gripper_rules.py -q
 # 不需要 Isaac Sim：game_rules 只用 numpy，Isaac 端（mm_gripper_isaac_control.py）import 它
 import importlib.util
@@ -21,6 +21,8 @@ def _load(name, filename):
 
 
 rules = _load("mm_gripper_game_rules", "game_rules.py")
+tut = _load("mm_gripper_tutorial", "tutorial.py")
+tuning = _load("mm_gripper_tuning_rules", "tuning.py")
 
 GOAL = {"center": np.array([0.42, -0.28]), "half": 0.11, "wall": 0.012, "height": 0.06}
 TZ = 0.12
@@ -88,3 +90,99 @@ def test_outline_states_ready_and_held():
     assert rules.outline_states(3, None, 1) == ["idle", "ready", "idle"]          # 對準：綠框
     assert rules.outline_states(3, 2, 0) == ["ready", "idle", "held"]             # 夾著：琥珀色框
     assert rules.outline_states(3, 1, 1) == ["idle", "held", "idle"]              # 同一個：夾著優先
+
+
+# ------------------------------------------------------------
+# 新手教學
+# ------------------------------------------------------------
+def _telem(above=None, ready=None, attached=None, tcp=(0.5, 0.0, 0.3), score=0):
+    return {"grab_above": above, "grab_ready": ready, "attached": attached, "tcp": list(tcp),
+            "game": {"score": score, "held": attached, "goal": [0.42, -0.28, 0.11]}}
+
+
+OVER_BASKET = (0.42, -0.28, 0.32)
+
+
+def test_tutorial_walks_through_all_steps():
+    t, now = tut.Tutorial(), 0.0
+    t.start(_telem())
+    seq = [(False, _telem()), (True, _telem()), (True, _telem(above="cube")), (True, _telem(ready="cube")),
+           (True, _telem(attached="cube")), (True, _telem(attached="cube", tcp=OVER_BASKET))]
+    for (clutch, telem), want in zip(seq, (0, 1, 2, 3, 4, 5)):
+        assert not t.update(clutch, telem, now)
+        assert t.step == want and t.view()["index"] == want + 1
+        now += 0.1
+    assert t.step == 5 and t.view()["title"].startswith("手張開")
+    assert not t.update(True, _telem(tcp=OVER_BASKET), now)
+    assert t.update(True, _telem(tcp=OVER_BASKET, score=1), now + 0.6)             # 放進去得分 -> 完成
+    assert not t.active and t.view()["done"]
+    t.update(True, _telem(), now + 0.6 + tut.DONE_SEC + 0.1)
+    assert t.view() is None                                                        # 完成畫面顯示一下就收起來
+
+
+def test_tutorial_falls_back_when_object_is_dropped():
+    t = tut.Tutorial()
+    t.start(_telem())
+    for telem in (_telem(), _telem(above="cube"), _telem(ready="cube"), _telem(attached="cube")):
+        t.update(True, telem, 0.0)
+    assert t.step == 4
+    t.update(True, _telem(), 1.0)                                                  # 物體掉了
+    assert t.step == 4                                                             # 抖一下不算
+    t.update(True, _telem(), 1.0 + tut.LOST_SEC + 0.1)
+    assert t.step == 1                                                             # 退回「移到物體上方」
+
+
+def test_tutorial_pauses_when_hand_leaves_frame():
+    t = tut.Tutorial()
+    t.start(_telem())
+    for telem in (_telem(), _telem(above="cube"), _telem(ready="cube")):
+        t.update(True, telem, 0.0)
+    assert t.step == 3
+    t.update(False, _telem(), 5.0)                                                 # 手移出畫面
+    assert t.step == 3 and t.view()["title"] == "把右手放回右邊的圓圈"
+    t.update(True, _telem(attached="cube"), 6.0)                                   # 放回來：從這一步繼續
+    assert t.step == 4
+
+
+def test_tutorial_quick_drop_still_completes():
+    t = tut.Tutorial()
+    t.start(_telem(score=3))
+    for telem in (_telem(score=3), _telem(above="cube", score=3), _telem(ready="cube", score=3),
+                  _telem(attached="cube", score=3)):
+        t.update(True, telem, 0.0)
+    assert t.update(True, _telem(score=4), 0.5)                                    # 還在第 5 步就放進去了
+
+
+def test_tutorial_done_is_saved(tmp_path):
+    path = str(tmp_path / "tuning.json")
+    t = tuning.Tuning(path=path)
+    assert not t.tutorial_done
+    t.set_tutorial_done()
+    assert tuning.Tuning(path=path).tutorial_done
+
+
+# ------------------------------------------------------------
+# 參數面板：跟預設值不一樣的要標出來
+# ------------------------------------------------------------
+class _Cfg:
+    arm_mode = "rate"
+    rate_speed = 0.15
+    rate_full_m = 0.12
+    rate_deadzone_depth_m = 0.07
+    gain_xy = gain_depth = 0.7
+    grip_expo = 1.6
+    home_radius = 0.16
+    home_dwell_sec = 0.25
+
+
+def test_param_rows_mark_values_that_differ_from_default():
+    t, cfg, default = tuning.Tuning(path=None), _Cfg(), _Cfg()
+    cfg.grip_expo = 2.0
+    telem = {"params": {"max_speed": 0.35, "assist_radius": 0.09},
+             "param_defaults": {"max_speed": 0.30, "assist_radius": 0.09}}
+    rows = {k: d for k, _, _, _, d in t.rows(cfg, telem, default)}
+    assert rows["grip_expo"] == "1.6" and rows["max_speed"] == "0.30 m/s"          # 改過：顯示預設值
+    assert rows["rate_speed"] is None and rows["assist_radius"] is None            # 沒改
+    assert rows["assist_close"] is None                                            # 不知道預設值：不標
+    rows = {k: d for k, _, _, _, d in t.rows(cfg, telem)}                          # 沒給預設設定：手勢端不標，
+    assert rows["grip_expo"] is None and rows["max_speed"] == "0.30 m/s"          # Isaac 端照遙測的預設值標
