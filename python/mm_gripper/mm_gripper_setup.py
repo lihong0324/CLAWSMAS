@@ -18,6 +18,10 @@
 #    所以本檔一開始就 timeline.stop()，全部建好才 Play。
 # ============================================================
 
+import importlib
+import os
+import sys
+
 import numpy as np
 import carb.input
 import omni.appwindow
@@ -33,9 +37,22 @@ except ImportError:
 from isaacsim.core.api import World
 from isaacsim.core.prims import Articulation, RigidPrim
 
+# python.sh 與 Script Editor 都能找到同資料夾的場景主題模組。
+_theme_source = globals().get("__file__")
+_theme_dir = (os.path.dirname(os.path.abspath(_theme_source)) if _theme_source and os.path.isfile(_theme_source) else
+              os.path.join(os.path.dirname(omni.usd.get_context().get_stage().GetRootLayer().realPath),
+                           "python", "mm_gripper"))
+if _theme_dir not in sys.path:
+    sys.path.insert(0, _theme_dir)
+import christmas_scene
+importlib.reload(christmas_scene)       # Script Editor 修改主題後重跑即可生效
+
 # ------------------------------------------------------------
 # 0. 參數
 # ------------------------------------------------------------
+MY_SCENE_THEME = globals().get("MM_SCENE_THEME", os.environ.get("MM_SCENE_THEME", "christmas"))
+if MY_SCENE_THEME not in ("christmas", "classic"):
+    raise ValueError("MM_SCENE_THEME 必須是 christmas 或 classic")
 ROBOT_PRIM_PATH = "/World/fr3"
 GRIPPER_ROOT = "/World/fr3/a_FigV2ASM"
 HOME_ARM_DEG = None                 # None = 場景 USD 存的姿態（TCP 約在 (0.52, 0.17, 0.53)）
@@ -65,6 +82,11 @@ MY_TABLE["z"] = float(MY_TABLE["max"][2])
 MY_GOAL = {"center": np.array([0.42, -0.28]), "half": 0.11, "wall": 0.012, "height": 0.06}
 MY_BASKET_COLOR = (0.604, 0.443, 0.282)          # 藤編棕
 MY_BASKET_FLOOR_COLOR = (0.769, 0.659, 0.510)
+MY_TABLE_COLOR = (0.333, 0.314, 0.294)
+if MY_SCENE_THEME == "christmas":
+    MY_TABLE_COLOR = christmas_scene.TABLE_COLOR
+    MY_BASKET_COLOR = christmas_scene.BASKET_COLOR
+    MY_BASKET_FLOOR_COLOR = christmas_scene.BASKET_FLOOR_COLOR
 # 夾爪方向：C 爪（對應大拇指）在遊戲相機預設視角裡的方向（度，從上面看）。
 #   0 = 正對鏡頭（最靠近自己）、90 = 畫面正左、180 = 最遠。60 = 左前方：像把右手伸出去，拇指在左下、
 #   食指 / 中指在右上，跟相機畫面裡看到的手一樣。mm_gripper_isaac_control.py 啟動時會轉第七軸（fr3_joint7）對到這個方向。
@@ -89,6 +111,8 @@ MY_OBJECTS = [
      "yaw": 0.0 if MY_C_JAW_WORLD_DEG is None else MY_C_JAW_WORLD_DEG},
 ]
 for _o in MY_OBJECTS:
+    if MY_SCENE_THEME == "christmas":
+        _o["color"] = christmas_scene.OBJECT_COLORS[_o["name"]]
     _o["path"] = f"{MY_ROOT}/{_o['name']}"
     _half = np.deg2rad(_o.get("yaw", 0.0)) / 2.0
     _o["quat"] = (float(np.cos(_half)), 0.0, 0.0, float(np.sin(_half)))     # (w, x, y, z)
@@ -296,7 +320,7 @@ def _build_scene(mat):
     table = UsdGeom.Cube.Define(stage, f"{MY_ROOT}/table")
     table.CreateSizeAttr(1.0)
     _xform(table.GetPrim(), (lo + hi) / 2, hi - lo)
-    _color(table, (0.333, 0.314, 0.294))
+    _color(table, MY_TABLE_COLOR)
     UsdPhysics.CollisionAPI.Apply(table.GetPrim())
     _bind(table.GetPrim(), mat)
     # 籃子：底（薄片，只是顏色，底的碰撞就是桌面）+ 四面牆（靜態碰撞）
@@ -351,10 +375,14 @@ def _build_scene(mat):
 
 
 with Usd.EditContext(stage, _session):
+    christmas_scene.clear_christmas_scene(stage)
     _disable_leftovers()
     _mat = _material()
     _setup_gripper(_mat)
     _build_scene(_mat)
+    if MY_SCENE_THEME == "christmas":
+        christmas_scene.apply_christmas_scene(stage, MY_TABLE, MY_GOAL, MY_OBJECTS)
+    print(f"[場景] 主題：{'聖誕禮物工坊' if MY_SCENE_THEME == 'christmas' else '原始場景'}")
 
 # ------------------------------------------------------------
 # 5. World / 機器人 / 物體
