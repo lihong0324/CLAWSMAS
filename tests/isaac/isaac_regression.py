@@ -272,9 +272,12 @@ world = UsdGeom.Xformable(visual).ComputeLocalToWorldTransform(0)
 mesh_pts = [world.Transform(Gf.Vec3d(pt)) for pt in UsdGeom.Mesh(visual).GetPointsAttr().Get()]
 mesh_min = min(pt[2] for pt in mesh_pts)
 mesh_xy = np.array([[pt[0], pt[1]] for pt in mesh_pts]).mean(axis=0)
+# 方塊可能帶著一點 yaw 落地，所以用「離中心的距離 <= 方塊半對角線」這種不受旋轉影響的條件
+far = max(np.linalg.norm(np.array([pt[0], pt[1], pt[2]]) - p0) for pt in mesh_pts)
 check("gift_visual_follows_body", np.linalg.norm(mesh_xy - p0[:2]) < 0.003 and abs(mesh_min - (p0[2] - 0.0405)) < 0.004
-      and all(abs(pt[0] - p0[0]) <= 0.0405 + 0.002 and abs(pt[1] - p0[1]) <= 0.0405 + 0.002 for pt in mesh_pts),
-      f"mesh xy {np.round(mesh_xy, 3)} body {np.round(p0[:2], 3)}; mesh bottom {mesh_min:.3f} body bottom {p0[2] - 0.0405:.3f}")
+      and far <= 0.0405 * np.sqrt(3) + 0.002,
+      f"mesh xy {np.round(mesh_xy, 3)} body {np.round(p0[:2], 3)}; mesh bottom {mesh_min:.3f} body bottom {p0[2] - 0.0405:.3f}; "
+      f"farthest point {far:.4f} (limit {0.0405 * np.sqrt(3):.4f})")
 
 # 換過外觀照樣夾得起來（夾取輔助看的是剛體，不是 Mesh）
 score0 = my["game"]["score"]
@@ -295,7 +298,8 @@ send_gift({"id": 2, "op": "restore", "target": None}, 2)
 check("gift_restored", sw.ack == 2 and not stage.GetPrimAtPath(visual_path).IsValid()
       and UsdGeom.Imageable(cube_prim).ComputeVisibility() == UsdGeom.Tokens.inherited and my["gifts"] == {}
       and physics_signature() == sig0,
-      f"visual {stage.GetPrimAtPath(visual_path).IsValid()} visibility {UsdGeom.Imageable(cube_prim).ComputeVisibility()}")
+      f"ack {sw.ack} visual {stage.GetPrimAtPath(visual_path).IsValid()} visibility "
+      f"{UsdGeom.Imageable(cube_prim).ComputeVisibility()} labels {my['gifts']} physics_same {physics_signature() == sig0}")
 os.remove(gift_file)
 
 # 5. NaN

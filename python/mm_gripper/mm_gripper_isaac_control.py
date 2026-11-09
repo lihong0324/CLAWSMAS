@@ -499,10 +499,15 @@ _my_gifts = gift_swap.GiftSwapper(gift_swap.UsdGiftBackend(_my_stage, MY_OBJECTS
 my["gifts"] = {}                         # 物體名稱 -> 換上的禮物名稱（isaac_dashboard.py 顯示用）
 
 
+def _my_sync_gift_labels():
+    """my["gifts"]（物體名稱 -> 禮物名稱）跟著換模型的狀態走：遙測、螢幕 1 的標籤、面板都讀這個"""
+    my["gifts"] = {name: info["label"] for name, info in _my_gifts.state()["gifts"].items()}
+
+
 def my_restore_gifts():
     """把所有換過外觀的物體換回原本的樣子（面板按鈕 / 手勢端 U 鍵 / 手機頁面都走這裡）"""
     _my_gifts.restore()
-    my["gifts"] = {}
+    _my_sync_gift_labels()
 
 
 def _my_update_ring(tcp):
@@ -932,7 +937,8 @@ def _my_poll_udp():
         if isinstance(msg.get("params"), dict):
             _my_apply_params(msg["params"])
         if msg.get("gift") is not None:
-            _my_gifts.handle(msg["gift"])
+            _my_gifts.handle(msg["gift"])           # restore 立刻生效；apply 先下載，之後在 _my_step 放進場景
+            _my_sync_gift_labels()
         if my["enabled"]:
             grip = msg.get("grip")
             if isinstance(grip, dict):
@@ -958,7 +964,6 @@ def _my_send_telem(tcp):
     except Exception:
         pass
     gifts = _my_gifts.state()
-    my["gifts"] = {name: info["label"] for name, info in gifts["gifts"].items()}
     msg = {
         "type": "telem",
         "tcp": [round(float(v), 4) for v in tcp],
@@ -1221,6 +1226,7 @@ def _my_step(dt):
     if _my_gifts.active or _my_gifts.pending:
         _gp, _gq = my_objects_view.get_world_poses()
         _my_gifts.step(_gp, _gq)                    # 顯示用的禮物模型跟著剛體走（物理本身沒變）
+        _my_sync_gift_labels()
     _my_set_pos(_my_target_prim, my["target_pos"])
     _my_update_ring(tcp)
     if MY_SHOW_OUTLINE:
