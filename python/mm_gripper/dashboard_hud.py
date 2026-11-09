@@ -224,16 +224,45 @@ class DashboardHud(Hud):
             marker = 1888 - self.text.size(status, 24)[0] - 24
             cv2.rectangle(img, (marker, y - 7), (marker + 13, y + 6), RED if detected else DISABLED, -1)
         cv2.line(img, (1320, 526), (1920, 526), INK, 2)
-        self.text.put(img, "快捷鍵", (x, 558), 16, LABEL, weight="regular")
+        self._gift_panel(img, info.get("gift"), x, 558)
+        cv2.line(img, (1320, 790), (1920, 790), INK, 2)
+        self.text.put(img, "快捷鍵", (x, 822), 16, LABEL, weight="regular")
         shortcuts = (("H", "回原位", "h"), ("R", "重新開始", "r"), ("O", "張開夾爪", "o"),
                      ("空白", "繼續遊玩" if info.get("paused") else "暫停", " "),
                      ("P", "專業模式", "p"), ("Q", "離開", "q"))
         for i, (key_label, label, key) in enumerate(shortcuts):
-            y = 602 + i * 62
-            cv2.rectangle(img, (x, y), (x + 108, y + 42), INK, 2)
-            self.text.put(img, key_label, (x + 54, y + 21), 20, anchor="cm", weight="regular")
-            self.text.put(img, label, (x + 126, y + 21), 24, anchor="lm")
-            self.buttons.append((x, y, 1888, y + 42, ("key", key)))
+            # Two columns of three keep every control reachable beside the gift panel.
+            col, row = i % 2, i // 2
+            x0, y = x + col * 276, 860 + row * 62
+            cv2.rectangle(img, (x0, y), (x0 + 72, y + 42), INK, 2)
+            self.text.put(img, key_label, (x0 + 36, y + 21), 18, anchor="cm", weight="regular")
+            self.text.put(img, label, (x0 + 86, y + 21), 22, anchor="lm")
+            self.buttons.append((x0, y, x0 + 260, y + 42, ("key", key)))
+
+    def _gift_panel(self, img, gift, x, y):
+        """掃碼換禮物：QR code、目前狀態、哪些禮物換過，以及復原按鈕（U）。"""
+        self.text.put(img, "掃碼換禮物", (x, y), 16, LABEL, weight="regular")
+        gift = gift or {}
+        title, detail, swapped = gift.get("status") or ("禮物服務未啟動", "啟動 gift_server.py 後掃碼上傳照片", {})
+        qr, size, top = gift.get("qr"), 170, y + 32
+        cv2.rectangle(img, (x, top), (x + size, top + size), INK, 2)
+        if qr is not None and qr.ndim == 3:
+            patch = cv2.resize(qr, (size - 4, size - 4), interpolation=cv2.INTER_NEAREST)
+            img[top + 2:top + size - 2, x + 2:x + size - 2] = patch
+        else:
+            self.text.put(img, "沒有", (x + size // 2, top + size // 2 - 14), 20, MUTED, "cm")
+            self.text.put(img, "QR code", (x + size // 2, top + size // 2 + 14), 20, MUTED, "cm")
+        tx = x + size + 22
+        self.text.put(img, title, (tx, top + 4), 24, weight="regular")
+        self._paragraph(img, detail, tx, top + 44, 1888 - tx, 17, MUTED, 24)
+        names = {"cube": "方塊", "cylinder": "圓柱", "bar": "長條"}
+        line = top + 100
+        for name, info in list(swapped.items())[:3]:
+            label = (info or {}).get("label") or "自製禮物"
+            self.text.put(img, f"{names.get(name, name)} → {label}", (tx, line), 18, INK)
+            line += 24
+        self._flat_button(img, (tx, top + 128, 1888, top + 170), "U  復原原本禮物", ("gift_restore",),
+                          enabled=True, size=20)
 
     def _flat_button(self, img, rect, label, action, enabled=True, size=20):
         x0, y0, x1, y1 = rect

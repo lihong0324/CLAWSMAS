@@ -24,7 +24,11 @@
 #    "paused": false,
 #    "params": {"assist_radius": 0.09, ...} | 省略    專業模式調整的 Isaac 端參數（每個封包都帶，掉包也沒關係）
 #    "event": "home" | "reset_game" | "reset_camera" | null,     reset_game = 分數歸零 + 物體放回桌上
-#    "event_id": 7}           UDP 可能掉包，同一事件會在後續封包重複帶 EVENT_REPEAT_SEC 秒，用 event_id 去重
+#    "event_id": 7,           UDP 可能掉包，同一事件會在後續封包重複帶 EVENT_REPEAT_SEC 秒，用 event_id 去重
+#    "gift": {"id": 3, "op": "apply", "target": "cube", "url": "http://.../models/x.glb",
+#             "label": "鋁箔包", "fit": "uniform" | "stretch", "job": "..."} | {"id": 4, "op": "restore", "target": null}
+#                             掃碼換禮物（gift_client.py）：把 target 物體的外觀換成 url 的 GLB（物理不變）/ 換回原本的樣子
+#                             （target = null 全部換回）。每個封包都帶著同一個 gift 直到 Isaac 遙測的 gift_ack >= id，用 id 去重
 #
 # 遙測（Isaac -> 手勢端，約 15 Hz）：
 #   {"type": "telem", "tcp": [x, y, z], "target": [x, y, z], "limit": [bx, by, bz],
@@ -35,6 +39,8 @@
 #    "grab_above": "cube" | null,   對準了但還懸在物體上方（不能夾，要再往下）
 #    "attached": "cube" | null, "assist_block": false,   沒夾好被放掉 -> 手張開再夾一次
 #    "params": {...}, "param_defaults": {...},      Isaac 端可調參數目前的值 / 預設值
+#    "gift_ack": 4,                 已處理到哪個 gift id；"gift_last": {"id": 4, "ok": false, "error": "..."} 最後一個的結果
+#    "gifts": {"cube": {"job": "...", "label": "鋁箔包", "faces": 48000}},   目前換過外觀的物體（沒換的不列）
 #    "game": {"state": "playing|off", "score": 3, "elapsed": 42.1, "held": "cube" | null,
 #             "goal": [x, y, half], "goal_color": [r, g, b],  # 可選：場景主題的籃子色（0~1）
 #             "table": [[xmin, ymin], [xmax, ymax]], "table_z": 0.12,
@@ -65,7 +71,7 @@ def _r(v, n=4):
 
 
 def make_cmd(seq, sid, clutch, clutch_id, hand, grip, cam_orbit=0.0, cam_zoom=0.0,
-             paused=False, event=None, event_id=0, params=None, grasp=None):
+             paused=False, event=None, event_id=0, params=None, grasp=None, gift=None):
     msg = {
         "type": "cmd", "seq": int(seq), "t": time.time(), "sid": int(sid),
         "clutch": bool(clutch), "clutch_id": int(clutch_id),
@@ -78,6 +84,8 @@ def make_cmd(seq, sid, clutch, clutch_id, hand, grip, cam_orbit=0.0, cam_zoom=0.
         msg["params"] = {k: _r(v) for k, v in params.items()}
     if grasp is not None and grip is not None:
         msg["grasp"] = _r(grasp, 3)
+    if gift:
+        msg["gift"] = gift
     return msg
 
 

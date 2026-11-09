@@ -46,6 +46,15 @@ class DashboardStateTests(unittest.TestCase):
                 self.assertEqual(state.gripper_text, "待測量")
                 self.assertEqual(state.active_segments, 0)
 
+    def test_swapped_gifts_are_labelled_on_their_chips(self):
+        shared = {
+            "my": {"game": {"score": 1}, "gifts": {"cylinder": "鋁箔包"}},
+            "MY_OBJECTS": [{"name": "cube", "color": (1, 0, 0)}, {"name": "cylinder", "color": (0, 1, 0)}],
+        }
+        state = dashboard_state(shared, {})
+        self.assertEqual([o.name for o in state.objects], ["方塊", "圓柱 → 鋁箔包"])
+        self.assertEqual(state.objects[1].color, (0, 1, 0))
+
     def test_pause_and_unknown_object_names_remain_truthful(self):
         state = dashboard_state({
             "my": {"cmd": {"paused": True}},

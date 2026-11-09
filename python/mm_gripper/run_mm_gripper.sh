@@ -16,6 +16,11 @@
 #   MM_ARGS         額外傳給 gesture_controller.py 的參數，例如 "--backend yolo --gain 0.8"
 #   ISAAC_NICE      Isaac Sim 的優先權調低多少（預設 5；0 = 不調）
 #   ISAAC_ARGS      額外傳給 launch_mm_gripper.py 的參數，例如 "--game-view"（只顯示遊玩畫面）
+#   MM_GIFT         掃碼換禮物伺服器（gift_server.py）：1 = 一起啟動（預設）、0 = 不啟動
+#   MM_GIFT_PORT    伺服器埠號（預設 50580）；手機掃儀表板上的 QR code 連進來
+#   MM_GIFT_BACKEND auto（預設：找得到 TRELLIS 環境就用 TRELLIS，否則照片盒子）/ trellis / photo
+#   MM_TRELLIS_BASE / MM_TRELLIS_PYTHON   TRELLIS 研究資料夾與其 venv 的 python（預設 ~/Desktop/3d_point_cloud/research/model_comparison）
+#   MM_GIFT_ARGS    額外傳給 gift_server.py 的參數，例如 "--no-warm --max-faces 30000"
 set -euo pipefail
 
 SRC="${1:-auto}"
@@ -45,7 +50,17 @@ fi
 env -u CONDA_PREFIX -u CONDA_DEFAULT_ENV -u CONDA_SHLVL -u PYTHONPATH -u PYTHONHOME \
     nice -n "${ISAAC_NICE:-5}" "$ISAAC_SIM_DIR/python.sh" "$HERE/launch_mm_gripper.py" ${ISAAC_ARGS:-} &
 ISAAC_PID=$!
-trap 'kill $ISAAC_PID 2>/dev/null || true' EXIT
+GIFT_PID=""
+if [[ "${MM_GIFT:-1}" != "0" ]]; then
+    # 掃碼換禮物：手機上傳照片 -> TRELLIS 3D 模型 -> 換掉桌上禮物的外觀（物理不變）。TRELLIS 另開子程序，
+    # 權重閒置時放 CPU，顯示記憶體留給 Isaac Sim；沒有 TRELLIS 環境或顯存不夠時自動改用「照片盒子」
+    GIFT_PORT="${MM_GIFT_PORT:-50580}"
+    # shellcheck disable=SC2086
+    "$MM_PYTHON" "$HERE/gift_server.py" --port "$GIFT_PORT" --backend "${MM_GIFT_BACKEND:-auto}" ${MM_GIFT_ARGS:-} &
+    GIFT_PID=$!
+    MM_ARGS="${MM_ARGS:-} --gift-url http://127.0.0.1:$GIFT_PORT"
+fi
+trap 'kill $ISAAC_PID $GIFT_PID 2>/dev/null || true' EXIT
 
 echo "Isaac Sim 啟動中（PID $ISAAC_PID），手勢端會一直等到 Isaac 端回應..."
 cd "$HERE"

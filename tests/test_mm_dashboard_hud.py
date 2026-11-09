@@ -76,7 +76,7 @@ def test_shortcut_clicks_and_pro_panel_actions(scene):
     hud, mapper, out = scene
     frame = np.zeros((480, 640, 3), np.uint8)
     hud.draw(frame, mapper, out, {"isaac_ok": True})
-    expected = {( "key", key) for key in ("h", "r", "o", " ", "p", "q")}
+    expected = {("key", key) for key in ("h", "r", "o", " ", "p", "q")} | {("gift_restore",)}
     assert {button[-1] for button in hud.buttons} == expected
     for x0, y0, x1, y1, action in hud.buttons:
         assert hud.hit((x0 + x1) // 2, (y0 + y1) // 2) == action
@@ -184,3 +184,27 @@ def test_pro_retains_gripper_arm_depth_and_connected_minimap(scene):
     labels.clear()
     hud.draw(frame, mapper, out, dict(info, mode="play"))
     assert not {"夾爪", "手臂速度", "俯視"}.intersection(labels)
+
+
+def test_gift_panel_shows_qr_status_and_swapped_gifts(scene):
+    hud, mapper, out = scene
+    frame = np.zeros((480, 640, 3), np.uint8)
+    labels = _capture_text(hud)
+    hud.draw(frame, mapper, out, {"isaac_ok": True})
+    assert "禮物服務未啟動" in labels and "QR code" in labels
+    qr = np.zeros((29, 29, 3), np.uint8)
+    qr[::2, ::2] = 255
+    labels.clear()
+    shown = hud.draw(frame, mapper, out, {
+        "isaac_ok": True,
+        "gift": {"qr": qr, "url": "http://10.0.0.5:50580/",
+                 "status": ("掃碼上傳照片", "用手機拍你喜歡的禮物", {"cube": {"label": "鋁箔包"}})},
+    })
+    assert "掃碼上傳照片" in labels and "方塊 → 鋁箔包" in labels and "QR code" not in labels
+    region = shown[590 + 2:590 + 168, 1352 + 2:1352 + 168]
+    assert region.min() == 0 and region.max() == 255           # the QR modules were blitted
+    assert ("gift_restore",) in {button[-1] for button in hud.buttons}
+    for x0, y0, x1, y1, action in hud.buttons:
+        if action == ("gift_restore",):
+            assert hud.hit((x0 + x1) // 2, (y0 + y1) // 2) == action
+            assert 1320 < x0 < x1 <= 1888 and 526 < y0 < y1 < 790

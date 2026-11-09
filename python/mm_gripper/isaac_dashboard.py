@@ -75,7 +75,9 @@ def dashboard_state(shared_globals, measured):
     state = shared_globals.get("my", {})
     game = state.get("game", {})
     openness = gripper_openness(measured)
-    objects = tuple(ObjectChip(OBJECT_NAMES.get(obj["name"], obj["name"]), tuple(obj["color"]))
+    gifts = state.get("gifts") or {}             # 掃碼換禮物：物體名稱 -> 換上的禮物名稱（外觀換了，物理不變）
+    objects = tuple(ObjectChip(OBJECT_NAMES.get(obj["name"], obj["name"])
+                               + (f" → {gifts[obj['name']]}" if gifts.get(obj["name"]) else ""), tuple(obj["color"]))
                     for obj in shared_globals.get("MY_OBJECTS", ()))
     return DashboardState(
         score=int(game.get("score", 0)), objects=objects,

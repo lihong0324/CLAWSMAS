@@ -17,9 +17,11 @@
 # 視窗按鍵：空白 暫停   H 回原位（視角也重設）   C 重設視角   R 重新開始（分數 + 物體）   O 張開夾爪
 #           G 鎖住 / 解鎖夾爪（搬運時手指亂動也不會鬆開）   K 校正手（張開 -> 握拳）
 #           - / = 手臂倍率 ×0.8 / ×1.25（敏感度）   V 開始 / 停止錄影   M 切換鏡像   Q / Esc 離開
+#           U 把換過外觀的禮物全部換回原本的方塊 / 圓柱 / 長條（掃碼換禮物，見 gift_server.py）
 # ============================================================
 
 import argparse
+import os
 import random
 import socket
 import time
@@ -31,6 +33,7 @@ import hand_geometry as hg
 import mm_protocol as proto
 from camera_source import DEFAULT_SOURCE, VideoRecorder
 from display_layout import parse_geometry
+from gift_client import GiftClient
 from gesture_logic import (CALIB_PATH, LEFT_CLUTCH, Calibration, CalibrationSession, ControlOutput,
                            GestureMapper, MapperConfig)
 from tuning import MODE_PRO, Tuning
@@ -88,6 +91,9 @@ def parse_args():
     ap.add_argument("--fullscreen", action="store_true", help="鏡頭與操作資訊全螢幕（F 切換）")
     ap.add_argument("--ui", choices=("classic", "dashboard"), default="classic",
                     help="classic 原有 HUD / dashboard 雙螢幕明亮格線介面")
+    ap.add_argument("--gift-url", default=os.environ.get("MM_GIFT_URL") or None,
+                    help="掃碼換禮物伺服器（gift_server.py）的網址，例如 http://127.0.0.1:50580；"
+                         "run_mm_gripper.sh 會自動啟動並帶入。沒有的話儀表板顯示「禮物服務未啟動」，U 鍵仍可復原")
     return ap.parse_args()
 
 
@@ -188,14 +194,15 @@ class IsaacLink:
         self._event, self._event_t = event, time.monotonic()
         print(f"[指令] {event}")
 
-    def send(self, out, paused, params=None):
+    def send(self, out, paused, params=None, gift=None):
         now = time.monotonic()
         event = self._event if now - self._event_t < proto.EVENT_REPEAT_SEC else None
         self.seq += 1
         clutch = out.clutch and not paused
         msg = proto.make_cmd(self.seq, self.sid, clutch, out.clutch_id, out.hand if clutch else np.zeros(3),
                              None if paused else out.grip, 0.0 if paused else out.cam_orbit, 0.0 if paused else out.cam_zoom,
-                             paused, event, self._event_id, params=params, grasp=None if paused else out.grasp)
+                             paused, event, self._event_id, params=params, grasp=None if paused else out.grasp,
+                             gift=gift)
         try:
             self.sock.sendto(proto.encode(msg), self.addr)
         except OSError:
@@ -287,6 +294,9 @@ def main():
     cv2.setMouseCallback(WINDOW, on_mouse)
     link = IsaacLink(args.host, args.port)
     print(f"[UDP] 指令送往 {args.host}:{args.port}　後端 {backend_name}")
+    gift = GiftClient(args.gift_url)
+    print(f"[禮物] 掃碼換禮物伺服器 {args.gift_url}" if args.gift_url
+          else "[禮物] 沒有 --gift-url：不顯示 QR code（U 仍可復原禮物）")
 
     paused = False
     last_fid, last_frame_t, last_send_t, last_loop_t = -1, time.monotonic(), 0.0, time.monotonic()
@@ -391,12 +401,15 @@ def main():
                 elif action[0] == "reset":
                     tuning.reset(cfg, MapperConfig(), mapper, link.telem if link.connected else None)
                     print("[參數] 全部恢復預設值")
+                elif action[0] == "gift_restore":
+                    click_keys.append(ord("u"))
             clicks.clear()
 
             if new_frame or now - last_send_t >= SEND_PERIOD:
-                link.send(out, paused or calib is not None, tuning.isaac_params())
+                link.send(out, paused or calib is not None, tuning.isaac_params(), gift=gift.gift_for_cmd())
                 last_send_t = now
             link.poll()
+            gift.on_telemetry(link.telem if link.connected else None)
 
             if new_frame:
                 fps_n += 1
@@ -433,6 +446,8 @@ def main():
                     "mode": tuning.mode,
                     "params": tuning.rows(cfg, link.telem if link.connected else None, default_cfg)
                     if tuning.mode == MODE_PRO else None,
+                    "gift": {"qr": gift.qr(), "url": gift.public_url(),
+                             "status": gift.status(link.telem if link.connected else None)},
                 }
                 shown = hud.draw(frame.copy(), mapper, out, info)
                 if shown.shape != shown_shape:              # 第一幀 / 切換模式：視窗照圖的比例調整
@@ -474,6 +489,9 @@ def main():
             elif key == ord("o"):
                 mapper.open_gripper()
                 print("[夾爪] 張開")
+            elif key == ord("u"):
+                gift.restore()
+                print("[禮物] 全部換回原本的禮物")
             elif key == ord("g"):
                 locked = mapper.toggle_grip_lock()
                 print(f"[夾爪] {'鎖定（手指動作不影響夾爪）' if locked else '解鎖，跟著手指'}")
@@ -537,6 +555,7 @@ def main():
             cam.stop()
         if tracker is not None:
             tracker.close()
+        gift.close()
         cv2.destroyAllWindows()
 
 

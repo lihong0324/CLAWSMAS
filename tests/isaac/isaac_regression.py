@@ -9,6 +9,8 @@
 #   3. 物體外框：外框 group 註冊成功；夾爪對準時綠框、夾住時琥珀色框、放開後沒有外框；物體本身的顏色不變
 #   4. 靠近減速：夾爪往物體頂面壓下去時，手臂跟手的比例會降下來；往上離開時全速
 #   5. 物理模擬沒有出現 NaN
+#   6. 掃碼換禮物：送 gift 指令把方塊外觀換成 GLB -> 原本的 prim 隱形、顯示用 Mesh 跟著剛體走、質量 / 碰撞 / 縮放不變、
+#      換過之後照樣夾得起來；復原後 prim 恢復可見、顯示用 Mesh 消失
 # 結果印在最後的 [RESULT]，全部通過時結束碼 = 0。
 # 不是 pytest 收集的測試（需要 Isaac Sim 的 python.sh），pytest 只跑 tests/test_*.py。
 # ============================================================
@@ -16,8 +18,10 @@
 import json
 import os
 import socket
+import struct
 import sys
 import time
+import zlib
 
 from isaacsim import SimulationApp
 
@@ -27,7 +31,7 @@ simulation_app = SimulationApp({"headless": True})
 import numpy as np  # noqa: E402
 import omni.kit.app  # noqa: E402
 import omni.usd  # noqa: E402
-from pxr import UsdGeom  # noqa: E402
+from pxr import Gf, UsdGeom, UsdPhysics  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MM = os.path.join(ROOT, "python", "mm_gripper")
@@ -63,6 +67,9 @@ def check(name, ok, detail=""):
     print(f"[CHECK] {'PASS' if ok else 'FAIL'} {name} {detail}")
 
 
+GIFT = [None]                           # 跟 gesture_controller 一樣：每個封包都帶著同一個 gift，直到 Isaac 回 ack
+
+
 def send(clutch=True):
     seq[0] += 1
     msg = {"type": "cmd", "seq": seq[0], "t": time.time(), "sid": 11, "clutch": clutch, "clutch_id": 1,
@@ -70,6 +77,8 @@ def send(clutch=True):
            "grip": {f: [CURL[f] ** EXPO, (CURL[f] * 0.8) ** EXPO] for f in "ABC"},
            "grasp": (CURL["A"] + CURL["B"]) / 2,
            "cam_orbit": 0.0, "cam_zoom": 0.0, "paused": False, "event": None, "event_id": 0}
+    if GIFT[0] is not None:
+        msg["gift"] = GIFT[0]
     sock.sendto(json.dumps(msg).encode(), ("127.0.0.1", PORT))
 
 
@@ -117,8 +126,9 @@ def color(i):
 
 
 def outline(i):
-    """Isaac 端記錄的外框狀態（Kit 沒有讀回 selection group 的函式）"""
-    return g["_my_outline_state"].get(i, "idle")
+    """Isaac 端記錄的外框狀態（Kit 沒有讀回 selection group 的函式）；換過外觀時是 (狀態, 顯示用 Mesh 路徑)"""
+    st = g["_my_outline_state"].get(i, "idle")
+    return st[0] if isinstance(st, tuple) else st
 
 
 def grab(i, off=(0.0, 0.0), curl=(0.5, 0.5, 0.3)):
@@ -200,6 +210,93 @@ for k in range(60):
 check("slowdown_near_object", slow_far and slow_near and min(slow_far) > 0.99 and max(slow_near) < 0.7,
       f"遠 {min(slow_far or [0]):.2f} / 貼近 {max(slow_near or [1]):.2f}")
 check("full_speed_moving_away", min(up) > 0.99, f"往上 {min(up):.2f}")
+
+# 6. 掃碼換禮物：換外觀不換物理
+sys.path.insert(0, MM)
+import glb_mesh  # noqa: E402
+
+
+def _png(width=4, height=4, rgb=(200, 30, 30)):
+    raw = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def send_gift(gift, want_ack):
+    GIFT[0] = gift
+    for _ in range(600):
+        step()
+        if g["_my_gifts"].ack >= want_ack and not g["_my_gifts"].pending:
+            break
+    GIFT[0] = None
+    step(5)
+
+
+gift_file = os.path.join(ROOT, "tests", "isaac", "_gift_regression.glb")
+with open(gift_file, "wb") as f:
+    f.write(glb_mesh.save_glb(glb_mesh.textured_box(_png(), (1.0, 0.5, 2.0))))
+cube_prim = stage.GetPrimAtPath(objs[0]["path"])
+visual_path = "/World/mm_gripper/gifts/cube"
+
+
+def physics_signature():
+    xf = UsdGeom.Xformable(cube_prim)
+    return (cube_prim.GetTypeName(), float(UsdPhysics.MassAPI(cube_prim).GetMassAttr().Get()),
+            cube_prim.HasAPI(UsdPhysics.CollisionAPI), cube_prim.HasAPI(UsdPhysics.RigidBodyAPI),
+            [str(op.GetOpName()) for op in xf.GetOrderedXformOps()],
+            round(float(UsdGeom.Cube(cube_prim).GetSizeAttr().Get()), 6),
+            tuple(round(float(v), 6) for v in np.asarray(view.get_masses()).reshape(-1)))
+
+
+sig0 = physics_signature()
+send_gift({"id": 1, "op": "apply", "target": "cube", "url": "file://" + gift_file, "label": "測試禮物",
+           "fit": "uniform", "job": "regression"}, 1)
+sw = g["_my_gifts"]
+visual = stage.GetPrimAtPath(visual_path)
+check("gift_applied", sw.ack == 1 and sw.last and sw.last["ok"] and visual.IsValid() and visual.IsA(UsdGeom.Mesh)
+      and len(UsdGeom.Mesh(visual).GetPointsAttr().Get()) == 24 and my["gifts"] == {"cube": "測試禮物"},
+      f"ack {sw.ack} last {sw.last} visual {visual.IsValid()} gifts {my['gifts']}")
+check("gift_original_hidden", UsdGeom.Imageable(cube_prim).ComputeVisibility() == UsdGeom.Tokens.invisible,
+      f"visibility {UsdGeom.Imageable(cube_prim).ComputeVisibility()}")
+check("gift_physics_unchanged", physics_signature() == sig0, f"{sig0} -> {physics_signature()}")
+
+# 顯示用 Mesh 跟著剛體：把方塊放到別的位置，Mesh 的世界位置要跟上（方塊中心 + 貼桌面的位移）
+xy = np.array([0.52, 0.12])
+g["_my_place_object"](0, xy)
+step(20)
+p0 = pose(0)
+world = UsdGeom.Xformable(visual).ComputeLocalToWorldTransform(0)
+mesh_pts = [world.Transform(Gf.Vec3d(pt)) for pt in UsdGeom.Mesh(visual).GetPointsAttr().Get()]
+mesh_min = min(pt[2] for pt in mesh_pts)
+mesh_xy = np.array([[pt[0], pt[1]] for pt in mesh_pts]).mean(axis=0)
+check("gift_visual_follows_body", np.linalg.norm(mesh_xy - p0[:2]) < 0.003 and abs(mesh_min - (p0[2] - 0.0405)) < 0.004
+      and all(abs(pt[0] - p0[0]) <= 0.0405 + 0.002 and abs(pt[1] - p0[1]) <= 0.0405 + 0.002 for pt in mesh_pts),
+      f"mesh xy {np.round(mesh_xy, 3)} body {np.round(p0[:2], 3)}; mesh bottom {mesh_min:.3f} body bottom {p0[2] - 0.0405:.3f}")
+
+# 換過外觀照樣夾得起來（夾取輔助看的是剛體，不是 Mesh）
+score0 = my["game"]["score"]
+o_ready, o_held, _ = grab(0, off=(0.03, 0.0))
+held_after_swap = my["attached"] is not None
+c = GOAL["center"]
+move_to((c[0], c[1], 0.38))
+move_to((c[0], c[1], TZ + GOAL["height"] + objs[0]["size"][2] + 0.05))
+set_curl(0.0, 15)
+for _ in range(150):
+    step()
+move_to((c[0], c[1], 0.40))
+step(20)
+check("gift_still_graspable", held_after_swap and my["game"]["score"] > score0 and o_ready == "ready" and o_held == "held",
+      f"夾住 {held_after_swap} 分數 {score0}->{my['game']['score']} 外框 {o_ready}/{o_held}")
+
+send_gift({"id": 2, "op": "restore", "target": None}, 2)
+check("gift_restored", sw.ack == 2 and not stage.GetPrimAtPath(visual_path).IsValid()
+      and UsdGeom.Imageable(cube_prim).ComputeVisibility() == UsdGeom.Tokens.inherited and my["gifts"] == {}
+      and physics_signature() == sig0,
+      f"visual {stage.GetPrimAtPath(visual_path).IsValid()} visibility {UsdGeom.Imageable(cube_prim).ComputeVisibility()}")
+os.remove(gift_file)
 
 # 5. NaN
 check("no_nan", my.get("nan_count", 0) == 0, f"NaN {my.get('nan_count', 0)} 次")

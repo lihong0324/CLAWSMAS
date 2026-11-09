@@ -21,3 +21,6 @@ python/mm_gripper/models/*
 python/mm_gripper/runs/
 python/mm_gripper/calib/
 python/mm_gripper/recordings/
+
+# 掃碼換禮物：小朋友上傳的照片與生成的模型
+python/data/gifts/

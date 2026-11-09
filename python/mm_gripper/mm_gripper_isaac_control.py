@@ -50,7 +50,9 @@ def _my_code_dir():
 if _my_code_dir() not in sys.path:
     sys.path.insert(0, _my_code_dir())
 import game_rules as rules  # noqa: E402  遊戲 / 夾取的純邏輯（有單元測試）
+import gift_swap  # noqa: E402  掃碼換禮物：換外觀不換物理（有單元測試）
 rules = importlib.reload(rules)             # Script Editor 重跑時拿到最新版
+gift_swap = importlib.reload(gift_swap)
 
 # ------------------------------------------------------------
 # 0. 參數
@@ -192,6 +194,12 @@ MY_OUTLINE_READY = (0.45, 0.80, 0.45, 1.0)
 MY_OUTLINE_HELD = (1.0, 0.62, 0.05, 1.0)
 MY_SHOW_WORKSPACE = True
 MY_MARKER_ROOT = "/World/mm_gripper/markers"
+
+# ---- 掃碼換禮物（gift_server.py + gesture_controller.py 送來的 gift 指令）----
+# 小朋友用手機拍的禮物經 TRELLIS 變成 3D 模型，換掉方塊 / 圓柱 / 長條的「外觀」：原本的碰撞體、質量、尺寸、
+# 摩擦全部不動（只把原本的 prim 設成 invisible，另外放一個純顯示的 Mesh 每一步跟著剛體的位置走），
+# 所以夾起來的手感跟原本一模一樣。復原 = 拿掉我們加的 session sublayer。下載下來的貼圖暫存在這裡：
+MY_GIFT_CACHE = os.path.expanduser("~/.cache/mm_gripper/gifts")
 
 # ---- 環繞視角（同 mm_class）----
 MY_GAME_CAMERA_PATH = "/World/game"
@@ -486,6 +494,15 @@ def _my_build_markers():
 
 _my_target_prim, _my_ring = _my_build_markers()
 _my_ring_ready = None
+_my_gifts = gift_swap.GiftSwapper(gift_swap.UsdGiftBackend(_my_stage, MY_OBJECTS, MY_GIFT_CACHE), MY_OBJECTS,
+                                  MY_GIFT_CACHE)
+my["gifts"] = {}                         # 物體名稱 -> 換上的禮物名稱（isaac_dashboard.py 顯示用）
+
+
+def my_restore_gifts():
+    """把所有換過外觀的物體換回原本的樣子（面板按鈕 / 手勢端 U 鍵 / 手機頁面都走這裡）"""
+    _my_gifts.restore()
+    my["gifts"] = {}
 
 
 def _my_update_ring(tcp):
@@ -914,6 +931,8 @@ def _my_poll_udp():
         c["cam_zoom"] = float(msg.get("cam_zoom", 0.0) or 0.0)
         if isinstance(msg.get("params"), dict):
             _my_apply_params(msg["params"])
+        if msg.get("gift") is not None:
+            _my_gifts.handle(msg["gift"])
         if my["enabled"]:
             grip = msg.get("grip")
             if isinstance(grip, dict):
@@ -933,10 +952,13 @@ def _my_send_telem(tcp):
     objs = []
     try:
         pos, _ = _my_object_states()
-        objs = [{"name": o["name"], "pos": [round(float(v), 3) for v in pos[i]], "color": list(o["color"])}
+        objs = [{"name": o["name"], "pos": [round(float(v), 3) for v in pos[i]], "color": list(o["color"]),
+                 "gift": my["gifts"].get(o["name"])}
                 for i, o in enumerate(MY_OBJECTS)]
     except Exception:
         pass
+    gifts = _my_gifts.state()
+    my["gifts"] = {name: info["label"] for name, info in gifts["gifts"].items()}
     msg = {
         "type": "telem",
         "tcp": [round(float(v), 4) for v in tcp],
@@ -954,6 +976,7 @@ def _my_send_telem(tcp):
         "slow": round(float(my["slow"]), 2),
         "params": {k: round(float(globals()[v[0]]), 4) for k, v in MY_TUNABLE.items()},
         "param_defaults": MY_PARAM_DEFAULTS,
+        "gift_ack": gifts["gift_ack"], "gift_last": gifts["gift_last"], "gifts": gifts["gifts"],
         "game": {"state": g["state"], "score": g["score"], "elapsed": round(g["elapsed"], 1), "held": g["held"],
                  "goal": [float(MY_GOAL["center"][0]), float(MY_GOAL["center"][1]), float(MY_GOAL["half"])],
                  "goal_color": list(MY_BASKET_COLOR),
@@ -1055,9 +1078,11 @@ def _my_update_outlines():
     now = time.monotonic()
     refresh = now - my.get("outline_t", -1e9) > 1.0
     for i, (o, st) in enumerate(zip(MY_OBJECTS, states)):
-        if refresh or _my_outline_state.get(i) != st:
-            _my_outline_state[i] = st
-            _my_usd_ctx.set_selection_group(_my_outline_gid.get(st, 0), o["path"])
+        visual = _my_gifts.visual_path(i)           # 換過外觀的物體：外框畫在顯示用的 Mesh 上
+        if refresh or _my_outline_state.get(i) != (st, visual):
+            _my_outline_state[i] = (st, visual)
+            for path in (o["path"], visual) if visual else (o["path"],):
+                _my_usd_ctx.set_selection_group(_my_outline_gid.get(st, 0), path)
     if refresh:
         my["outline_t"] = now
 
@@ -1193,6 +1218,9 @@ def _my_step(dt):
     _my_grasp_assist(dt, tcp, rot)
     if MY_GAME_ENABLED:
         _my_game_step(dt, tcp)
+    if _my_gifts.active or _my_gifts.pending:
+        _gp, _gq = my_objects_view.get_world_poses()
+        _my_gifts.step(_gp, _gq)                    # 顯示用的禮物模型跟著剛體走（物理本身沒變）
     _my_set_pos(_my_target_prim, my["target_pos"])
     _my_update_ring(tcp)
     if MY_SHOW_OUTLINE:
@@ -1233,12 +1261,13 @@ _MY_STYLE = {
     "Button.Label": {"color": MY_UI["ivory"], "font_size": 14},
 }
 
-my_window = ui.Window("MM 手勢遙控 · 夾爪版", width=480, height=330)
+my_window = ui.Window("MM 手勢遙控 · 夾爪版", width=480, height=360)
 my_window.frame.set_style(_MY_STYLE)
 with my_window.frame:
     with ui.VStack(spacing=4, height=0):
         _my_lbl = {}
-        for key, title in (("link", "連線"), ("arm", "手臂"), ("grip", "夾爪"), ("cam", "視角"), ("game", "遊戲")):
+        for key, title in (("link", "連線"), ("arm", "手臂"), ("grip", "夾爪"), ("cam", "視角"), ("game", "遊戲"),
+                           ("gift", "禮物")):
             with ui.HStack(height=22, spacing=8):
                 ui.Label(title, name="title", width=50)
                 _my_lbl[key] = ui.Label("—", word_wrap=True)
@@ -1250,6 +1279,7 @@ with my_window.frame:
         with ui.HStack(spacing=6, height=30):
             ui.Button("張開夾爪", clicked_fn=my_open_gripper)
             _my_enable_btn = ui.Button("暫停手勢輸入", clicked_fn=_my_toggle_enabled)
+            ui.Button("復原禮物", clicked_fn=my_restore_gifts)
 
 
 def _my_set_label(key, text, color):
@@ -1279,6 +1309,12 @@ def _my_update_ui(tcp, now):
     g = my["game"]
     _my_set_label("game", f"分數 {g['score']}　{int(g['elapsed']) // 60}:{int(g['elapsed']) % 60:02d}"
                   + (f"　夾著 {g['held']}" if g["held"] else ""), "sand")
+    if my["gifts"]:
+        _my_set_label("gift", "　".join(f"{n} → {label}" for n, label in my["gifts"].items()) + "　（外觀換了，物理不變）", "sage")
+    elif _my_gifts.pending:
+        _my_set_label("gift", "下載 / 讀取禮物模型中…", "sand")
+    else:
+        _my_set_label("gift", "原本的禮物（手機掃碼可換成自己拍的）", "stone")
 
 
 _my_physics_sub = omni.physx.get_physx_interface().subscribe_physics_step_events(_my_step)

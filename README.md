@@ -98,6 +98,10 @@ python -m pytest tests -q                          # 全部通過 = 環境正常
 夾爪場景預設為聖誕禮物工坊（樹、燈串、禮物與雪地）。用 `MM_SCENE_THEME=classic` 可切回原場景；
 詳見 [聖誕場景](python/mm_gripper/README.md#聖誕場景)。
 
+掃碼換禮物：小朋友用手機掃螢幕 2 的 QR code，拍一張自己喜歡的東西上傳，TRELLIS 生成 3D 模型後換掉桌上的方塊 / 圓柱 / 長條
+（只換外觀，碰撞體與重量不變，所以一樣好夾）；按 `U` 復原。詳見
+[掃碼換禮物](python/mm_gripper/README.md#掃碼換禮物手機拍照--trellis-3d-模型--換掉桌上的禮物)。
+
 ## 測試
 
 ```bash

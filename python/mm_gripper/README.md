@@ -149,6 +149,11 @@
 | `mm_gripper_setup.py` | Isaac Sim | 初始化：手臂 + 桌子 / 物體 / 夾爪物理（取代 mm_setup.py） |
 | `mm_gripper_isaac_control.py` | Isaac Sim | 接指令 + IK + 夾爪 + 視角 + 遊戲 |
 | `game_rules.py` | Isaac Sim（純 numpy） | 籃子判定、靠近減速、物體顏色；Isaac 端 import，不用開 Isaac 就能測 |
+| `gift_server.py` | conda `mm_game` | 掃碼換禮物：手機網頁 + 照片上傳 + 排隊，叫 TRELLIS 生成，事件交給手勢端 |
+| `trellis_worker.py` | TRELLIS venv | TRELLIS 子程序：去背 → 生成 → 抽稀 → GLB（權重閒置時放 CPU） |
+| `gift_client.py` | conda `mm_game` | 輪詢伺服器、畫 QR code、把 gift 指令塞進 UDP 封包直到 Isaac 回 ack |
+| `gift_swap.py` | Isaac Sim | 換外觀不換物理：原 prim 隱形 + 純顯示 Mesh 跟著剛體；復原 = 拿掉 session 子圖層 |
+| `glb_mesh.py` / `gift_fit.py` | 兩邊都用（純 numpy） | GLB 讀寫；模型旋轉 / 縮放到剛好放進原本的外框 |
 | `launch_mm_gripper.py` | Isaac `python.sh` | 開 `mm_demo.usd` → 上面兩個腳本 |
 | `run_mm_gripper.sh` | 終端機 | 兩邊一起啟動 |
 
@@ -243,7 +248,7 @@ ISAAC_ARGS="--game-view" ./python/mm_gripper/run_mm_gripper.sh     # Isaac Sim �
 `~/.local/share/mm-gesture-control/venv/bin/python`；`ISAAC_SIM_DIR`、`MM_PYTHON` 可覆寫路徑。
 
 - 螢幕 1：Isaac Sim 即時夾爪場景，上方品牌與分數，下方任務目標、累計放入件數、物件與夾爪開合。
-- 螢幕 2：前置鏡頭與手部骨架，右側目前操作、左右手偵測與可點擊快捷鍵，上方即時連線狀態及 FPS。
+- 螢幕 2：前置鏡頭與手部骨架，右側目前操作、左右手偵測、掃碼換禮物（QR code 與復原按鈕）與可點擊快捷鍵，上方即時連線狀態及 FPS。
 
 介面採用提供的「手勢控制夾爪遊戲UI.zip」中 **3a 雙螢幕版**：米白底、黑色格線、紅色重點，
 以 1920×1080 設計比例呈現。實作為原生 Python UI（Isaac `omni.ui`／OpenCV + Pillow），不需要啟動網頁伺服器。
@@ -320,6 +325,51 @@ MM_SCENE_THEME=classic ./python/mm_gripper/run_mm_dual_screen.sh usb  # 原始�
 `python -m pytest tests/test_mm_christmas_scene.py -q`。
 這會驗證主題重建／移除、物件動態位置與物理屬性保留；完整物理遊玩仍以 Isaac Sim 回歸測試為準。
 
+### 掃碼換禮物（手機拍照 → TRELLIS 3D 模型 → 換掉桌上的禮物）
+
+螢幕 2 右欄有一個 QR code。小朋友用手機掃描、打開網頁，選要換掉的禮物（紅色方塊 / 金色圓柱 / 綠色長條），
+拍一張自己喜歡的東西（鋁箔包飲料、玩具…）上傳，電腦用 TRELLIS（單張照片生成 3D）做出模型，
+放到桌上取代原本的那一個。**只換外觀，不換物理**：原本的碰撞體（方塊 / 圓柱）、尺寸、質量、摩擦完全不動，
+生成的模型縮放到剛好放進原本的外框裡（長的東西會自動躺進長條），所以夾取的手感、難度跟原本一樣。
+按 **`U`**（或右欄的「復原原本禮物」、Isaac 面板的「復原禮物」、手機頁面的「換回來」）就換回原本的禮物。
+
+```
+手機（掃 QR code）── 照片 ──▶ gift_server.py（mm_game 環境，HTTP 50580）
+                               │ 排隊、EXIF 轉正、縮到 1024 px
+                               ├─▶ trellis_worker.py（TRELLIS venv，子程序）：rembg 去背 → TRELLIS → 頂點顏色網格 → 抽稀 → GLB
+                               │   失敗 / 沒有 TRELLIS / 顯存不夠 → 「照片盒子」（六面貼著照片的方塊）
+                               └─ 事件 /api/events ──▶ gesture_controller.py（gift_client.py 每秒輪詢、畫 QR code）
+                                                        │ UDP cmd 的 gift 欄位（每個封包重送直到 Isaac 回 gift_ack）
+                                                        ▼
+                                                 mm_gripper_isaac_control.py + gift_swap.py
+                                                        │ 下載 GLB → 原本 prim 設 invisible → 新增純顯示 Mesh，每一步跟著剛體走
+                                                        └─ 遙測 gifts / gift_ack ──▶ 手勢端回報伺服器 → 手機顯示「放到桌上了」
+```
+
+`run_mm_gripper.sh` / `run_mm_dual_screen.sh` 預設會一起啟動伺服器（`MM_GIFT=0` 關掉）。TRELLIS 的位置預設是
+`~/Desktop/3d_point_cloud/research/model_comparison`（其中 `TRELLIS/`、`.venv/`、離線權重 `cache/`、`trellis_weights.json`），
+可用 `MM_TRELLIS_BASE` / `MM_TRELLIS_PYTHON` 指定；找不到就自動用照片盒子（`MM_GIFT_BACKEND=photo` 可強制）。
+手機要跟電腦在同一個 Wi-Fi；QR code 用的是電腦的區網 IP（`MM_GIFT_PUBLIC_HOST` 可覆寫）。
+
+```bash
+./python/mm_gripper/run_mm_dual_screen.sh usb                       # 預設就有掃碼換禮物
+MM_GIFT_BACKEND=photo ./python/mm_gripper/run_mm_dual_screen.sh usb # 不用 GPU：照片盒子
+MM_GIFT=0 ./python/mm_gripper/run_mm_dual_screen.sh usb             # 不啟動伺服器（U 鍵仍可復原）
+# 分開啟動 / 測試
+python python/mm_gripper/gift_server.py --backend photo            # 只開伺服器，終端機會印出手機要連的網址
+python python/mm_gripper/gift_server.py --once photo.jpg box.glb   # 離線試照片盒子
+<TRELLIS venv>/bin/python python/mm_gripper/trellis_worker.py --base ~/Desktop/3d_point_cloud/research/model_comparison \
+    --once photo.jpg model.glb cutout.png                           # 離線試 TRELLIS（約 20～40 秒）
+```
+
+**顯示記憶體**：TRELLIS 單張照片生成峰值約 7～8 GB，跟 Isaac Sim 共用同一張 16 GB 顯卡。所以權重閒置時放在 CPU、
+只在有照片要處理時搬上 GPU（第一張會多等幾秒），生成過程中不用的部分也先搬走。其他程式把顯存吃光時 TRELLIS 會失敗，
+這時自動改用照片盒子，手機頁面會註明。想一直留在 GPU：`MM_TRELLIS_IDLE=gpu`。
+
+上傳的照片和生成的模型存在 `python/data/gifts/jobs/<編號>/`（不進 git）；Isaac 端下載的貼圖暫存在 `~/.cache/mm_gripper/gifts/`。
+`gift_server.py` 本身只用標準函式庫 + Pillow，Isaac 端的 GLB 讀取（`glb_mesh.py`）與尺寸對位（`gift_fit.py`）只用 numpy，
+不需要在 Isaac Sim 裡裝任何套件。
+
 ### 連線與分開啟動
 
 **啟動時出現「UDP 埠 50566 綁定失敗（Address already in use）」**：上一個 Isaac Sim 還開著（或還在關閉中）。
@@ -361,7 +411,7 @@ headless 實測（直接下指令、不經過相機；簡單模式的指令 = �
 
 ### 按鍵
 
-`空白` 暫停　`H` 回原位（視角也重設，右手要放回圓圈再開始）　`C` 重設視角　`R` 重新開始（分數歸零、物體放回）　`O` 張開夾爪　`G` 鎖住 / 解鎖夾爪
+`空白` 暫停　`H` 回原位（視角也重設，右手要放回圓圈再開始）　`C` 重設視角　`R` 重新開始（分數歸零、物體放回）　`O` 張開夾爪　`G` 鎖住 / 解鎖夾爪　`U` 復原禮物（換回原本的方塊 / 圓柱 / 長條）
 `P` 切換遊玩 / 專業模式　`-` / `=` 手臂倍率 ×0.8 / ×1.25（敏感度）　`K` 校正手　`V` 開始 / 停止錄影　`M` 切換鏡像　`Q` / `Esc` 離開
 `T` 新手教學：教學中按 = 跳過；沒有在教學時按 = 重新看一次
 
@@ -463,12 +513,14 @@ Wi-Fi 時好時壞時太容易放開，已改成 1.5 秒；卡住期間手臂本
 ```bash
 python -m pytest tests/test_mm_gripper_logic.py -q    # 幾何 / 手勢 / 校正 / 協定（只需要 numpy + pytest）
 python -m pytest tests/test_mm_gripper_rules.py -q    # Isaac 端遊戲規則 / 新手教學 / 參數面板（不用開 Isaac）
-./tests/isaac/run_isaac_regression.sh                 # Isaac Sim headless 整個流程（約 4 分鐘，不用相機）
+python -m pytest tests/test_mm_gift_*.py -q           # 掃碼換禮物：GLB 讀寫、尺寸對位、伺服器、佇列 / ack、換模型狀態機
+./tests/isaac/run_isaac_regression.sh                 # Isaac Sim headless 整個流程（約 5 分鐘，不用相機）
 ```
 
 `run_isaac_regression.sh` 直接送 UDP 指令給 headless 的 Isaac Sim，檢查：三種物體夾起來放進籃子得分、夾著停在籃子上方不算分、
-對準時綠框 / 夾住時琥珀色框 / 放開沒有框、靠近物體會減速 / 離開時全速、沒有 NaN。改了夾爪、物理、夾取輔助、籃子或物體
-之後跑一次；最後一行 `[RESULT] PASS` 才算通過，完整紀錄在 `tests/isaac/isaac_regression.log`。
+對準時綠框 / 夾住時琥珀色框 / 放開沒有框、靠近物體會減速 / 離開時全速、沒有 NaN、
+掃碼換禮物（換上 GLB 後原 prim 隱形、顯示用 Mesh 跟著剛體、質量 / 碰撞 / 縮放不變、照樣夾得起來、復原後恢復）。
+改了夾爪、物理、夾取輔助、籃子或物體之後跑一次；最後一行 `[RESULT] PASS` 才算通過，完整紀錄在 `tests/isaac/isaac_regression.log`。
 
 ## 常見問題
 
