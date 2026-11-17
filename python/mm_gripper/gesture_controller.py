@@ -366,7 +366,7 @@ def main():
             link.poll()
 
             if new_frame:
-                if tutorial.update(out.clutch, link.telem if link.connected else None, now):
+                if tutorial.update(out.clutch, link.telem if link.connected else None, now, out.too_far):
                     tuning.set_tutorial_done()
                     print("[教學] 完成")
                 game = (link.telem or {}).get("game") or {}

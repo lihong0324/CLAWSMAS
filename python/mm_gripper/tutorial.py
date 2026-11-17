@@ -29,6 +29,7 @@ class Tutorial:
         self._score0 = 0
         self._drop_t = None
         self._clutch = False
+        self._too_far = False
 
     def start(self, telem=None):
         self.active, self.step, self.done_t = True, 0, None
@@ -38,8 +39,10 @@ class Tutorial:
     def stop(self):
         self.active, self.done_t = False, None
 
-    def update(self, clutch, telem, now):
-        """每一幀呼叫。回傳 True = 這一幀剛完成整個教學（呼叫端存檔「教過了」）"""
+    def update(self, clutch, telem, now, too_far=False):
+        """每一幀呼叫。回傳 True = 這一幀剛完成整個教學（呼叫端存檔「教過了」）
+        too_far：手在畫面上太小（ControlOutput.too_far），放手進圓圈的那一步改提示「靠近一點」"""
+        self._too_far = too_far
         if self.done_t is not None and now - self.done_t > DONE_SEC:
             self.done_t = None
         if not self.active:
@@ -98,6 +101,8 @@ class Tutorial:
             title, hint = STEPS[self.step]
             if self.step > 0 and not self._clutch:
                 title, hint = "把右手放回右邊的圓圈", "放回去就從這一步繼續"
+            if self._too_far and (self.step == 0 or not self._clutch):
+                hint = "手離鏡頭太遠：往鏡頭靠近，直到上面的提示消失"
             return {"index": self.step + 1, "total": len(STEPS), "title": title, "hint": hint, "done": False}
         if self.done_t is not None:
             return {"index": len(STEPS), "total": len(STEPS), "title": "完成！你已經會玩了",

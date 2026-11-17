@@ -634,8 +634,28 @@ class Hud:
         tail = "" if tut["done"] else "　（T 跳過）"
         self.text.put(img, tut["hint"] + tail, (cx, y0 + int(80 * s)), 15 * s, STONE, "cm")
 
+    def _draw_too_far(self, img, w, h, s, pro, minimap):
+        """手在畫面上太小：上方中間，遊玩 / 專業 / 教學 / 校正都顯示（手不見了之後還會多留幾秒）。
+        畫面窄（640×480）時往右讓開左上的離合框（和專業模式右上的小地圖），還是放不下就放到離合框下面"""
+        bw, bh = int(440 * s), int(64 * s)
+        cx0, cy0, cx1, cy1 = self._clutch_rect(w, h, s, pro)
+        right = (self._minimap_rect(w, h, s)[0] - int(20 * s)) if minimap else w - int(12 * s)
+        x0, y0 = max(w // 2 - bw // 2, cx1 + int(12 * s)), cy0 - int(2 * s)
+        if x0 + bw > right:                    # 跟離合框一樣寬、貼在它下面（不會蓋到右手的圓圈）
+            x0, y0, bw = cx0, cy1 + int(8 * s), cx1 - cx0
+        overlay = img.copy()
+        cv2.rectangle(overlay, (x0, y0), (x0 + bw, y0 + bh), BG, -1)
+        cv2.addWeighted(overlay, 0.85, img, 0.15, 0, dst=img)
+        cv2.rectangle(img, (x0, y0), (x0 + bw, y0 + bh), CLAY, max(1, int(2 * s)), cv2.LINE_AA)
+        cx = x0 + bw // 2
+        self.text.put(img, "手離鏡頭太遠，靠近一點", (cx, y0 + int(22 * s)), 22 * s, CLAY, "cm", weight="regular")
+        self.text.put(img, "手在畫面上太小，快要抓不到了", (cx, y0 + int(48 * s)), 14 * s, IVORY, "cm")
+
     def _draw_center_messages(self, img, out, info, w, h, s):
         c = (w // 2, h // 2)
+        if out.too_far:
+            pro = info.get("mode", "pro") == "pro"
+            self._draw_too_far(img, w, h, s, pro, pro and bool(info.get("telem")))
         calib = info.get("calib")
         if calib is not None:
             step, phase, prog = calib["progress"]
