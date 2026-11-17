@@ -56,6 +56,7 @@ PARAMS = (
     Param("assist_radius", "夾取範圍（離夾爪中心）", "isaac", 0.01, 0.04, 0.15, 100.0, "cm", 0),
     Param("assist_overlap", "夾爪要套下去多深", "isaac", 0.005, 0.0, 0.05, 100.0, "cm", 1),
     Param("assist_close", "握多緊才夾", "isaac", 0.05, 0.20, 0.90, 100.0, "%", 0),
+    Param("cam_speed", "視角轉動速度（左手）", "isaac", 5.0, 10.0, 150.0, 1.0, "°/s", 0),
     Param("grip_expo", "夾爪曲線（越大，手指小彎越不動）", "local", 0.1, 1.0, 3.0, 1.0, "", 1),
     Param("home_radius", "預設位置圓圈大小", "local", 0.02, 0.08, 0.30, 100.0, "%", 0),
     Param("home_dwell_sec", "圓圈裡要停多久", "local", 0.05, 0.0, 1.0, 1.0, "秒", 2),

@@ -162,16 +162,6 @@ MY_ASSIST_RADIUS = 0.09
 MY_ASSIST_ABOVE_MAX = 0.078   # 物體中心最多可以比 TCP 高多少 (m)
 MY_ASSIST_HINT_HEIGHT = 0.20  # 指尖在物體頂面上方這個高度內、還不夠低 -> 提示「再往下」
 
-# 手勢端「專業模式」可以即時調整的參數：名稱 -> (全域變數, 下限, 上限)。封包裡的 params 會套用到這些變數，
-# 目前的值隨遙測回報（mm_gripper/tuning.py 是手勢端的對照表）
-MY_TUNABLE = {
-    "assist_radius": ("MY_ASSIST_RADIUS", 0.03, 0.20),
-    "assist_overlap": ("MY_ASSIST_MIN_OVERLAP", 0.0, 0.06),
-    "assist_close": ("MY_ASSIST_CLOSE", 0.15, 0.95),
-    "max_speed": ("MY_MAX_SPEED", 0.05, 0.80),
-}
-MY_PARAM_DEFAULTS = {_k: float(globals()[_v[0]]) for _k, _v in MY_TUNABLE.items()}
-
 # ---- 遊戲 ----
 MY_GAME_ENABLED = True
 MY_GOAL_SETTLE_SEC = 0.5      # 物體在籃子裡靜止多久算得分（歪靠在牆上、疊在別的物體上都算）
@@ -202,10 +192,24 @@ MY_ORBIT_AZIM_DEG = float(globals().get("MY_VIEW_AZIM_DEG", 0.0))   # 夾爪方�
 MY_ORBIT_ELEV_DEG = 15.0               # 接近平視（只稍微往下看）；想看清楚前後可以用左手比食指轉視角
 MY_ORBIT_DIST = 1.6
 MY_ORBIT_DIST_RANGE = (0.8, 3.0)
-MY_ORBIT_SPEED_DEG = 75.0
+# 左手比食指轉視角：推到底時每秒轉幾度 / 放大縮小多快（專業模式「視角轉動速度」可調，縮放跟著等比例變）。
+# 原本 75°/s、0.9：模擬跟上真實時間之後（isaac_realtime.py）才真的有這麼快，以前實際只有約 0.57 倍，玩起來太快
+MY_ORBIT_SPEED_DEG = 40.0
 MY_ORBIT_INVERT = False
-MY_ZOOM_SPEED = 0.9
+MY_ZOOM_SPEED = 0.5           # MY_ORBIT_SPEED_DEG = 40 時的縮放速度
 MY_ORBIT_SMOOTH_SEC = 0.12
+
+# 手勢端「專業模式」可以即時調整的參數：名稱 -> (全域變數, 下限, 上限)。封包裡的 params 會套用到這些變數，
+# 目前的值隨遙測回報（mm_gripper/tuning.py 是手勢端的對照表）
+MY_TUNABLE = {
+    "assist_radius": ("MY_ASSIST_RADIUS", 0.03, 0.20),
+    "assist_overlap": ("MY_ASSIST_MIN_OVERLAP", 0.0, 0.06),
+    "assist_close": ("MY_ASSIST_CLOSE", 0.15, 0.95),
+    "max_speed": ("MY_MAX_SPEED", 0.05, 0.80),
+    "cam_speed": ("MY_ORBIT_SPEED_DEG", 10.0, 150.0),
+}
+MY_PARAM_DEFAULTS = {_k: float(globals()[_v[0]]) for _k, _v in MY_TUNABLE.items()}
+
 MY_GAME_CAMERA_FOCAL = 18.0
 MY_USE_GAME_CAMERA = True
 
@@ -571,7 +575,7 @@ def _my_camera_step(dt, orbit_cmd, zoom_cmd):
     a = 1.0 - math.exp(-dt / max(MY_ORBIT_SMOOTH_SEC, 1e-3))
     sign = -1.0 if MY_ORBIT_INVERT else 1.0
     my_cam["orbit_v"] += a * (sign * orbit_cmd * MY_ORBIT_SPEED_DEG - my_cam["orbit_v"])
-    my_cam["zoom_v"] += a * (zoom_cmd * MY_ZOOM_SPEED - my_cam["zoom_v"])
+    my_cam["zoom_v"] += a * (zoom_cmd * MY_ZOOM_SPEED * MY_ORBIT_SPEED_DEG / 40.0 - my_cam["zoom_v"])
     if abs(my_cam["orbit_v"]) < 0.05 and abs(my_cam["zoom_v"]) < 1e-3:
         my_cam["orbit_v"] = my_cam["zoom_v"] = 0.0
         return
