@@ -49,6 +49,8 @@ for name in ("mm_gripper_setup.py", "mm_gripper_isaac_control.py"):
 
 my, objs, view = g["my"], g["MY_OBJECTS"], g["my_objects_view"]
 GOAL, TZ = g["MY_GOAL"], g["_TABLE_Z"]
+# 下面的 TCP 目標高度都是 TCP 在三爪指墊（MY_TCP_OFFSET_FROM_HAND = 0.1514）的值：比 Franka 原廠 TCP 低 48 mm，
+# 手臂姿態跟搬 TCP 之前（0.40 / 0.38 / 頂面 - 0.035 ...）一樣
 stage = ctx.get_stage()
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 seq = [0]
@@ -126,17 +128,17 @@ def grab(i, off=(0.0, 0.0), curl=(0.5, 0.5, 0.3)):
     set_curl(0.0, 5)
     step(20)
     xy = np.array(objs[i]["xy"])
-    move_to((xy[0], xy[1], 0.40))
+    move_to((xy[0], xy[1], 0.352))
     g["_my_place_object"](i, xy)
     step(30)
     p = pose(i)
-    move_to((p[0] + off[0], p[1] + off[1], p[2] + objs[i]["size"][2] / 2 - 0.035))
+    move_to((p[0] + off[0], p[1] + off[1], p[2] + objs[i]["size"][2] / 2 - 0.083))
     step(10)
     o_ready = outline(i)
     set_curl(dict(zip("ABC", curl)))
     step(10)
     o_held, c_held = outline(i), color(i)
-    move_to((p[0] + off[0], p[1] + off[1], 0.38))
+    move_to((p[0] + off[0], p[1] + off[1], 0.332))
     return o_ready, o_held, c_held
 
 
@@ -153,12 +155,12 @@ for i, o in enumerate(objs):
     score0 = my["game"]["score"]
     o_ready, o_held, c_held = grab(i, off=(0.03, 0.0))
     held = my["attached"] is not None
-    move_to((c[0], c[1], 0.38))
-    move_to((c[0], c[1], TZ + GOAL["height"] + o["size"][2] + 0.05))
+    move_to((c[0], c[1], 0.332))
+    move_to((c[0], c[1], TZ + GOAL["height"] + o["size"][2] + 0.002))
     set_curl(0.0, 15)
     for _ in range(150):
         step()
-    move_to((c[0], c[1], 0.40))
+    move_to((c[0], c[1], 0.352))
     step(20)
     check(f"basket_{o['name']}", held and my["game"]["score"] > score0, f"夾住 {held} 分數 {score0}->{my['game']['score']}")
     if i == 0:
@@ -170,8 +172,8 @@ for i, o in enumerate(objs):
 # 2. 夾著停在籃子上方不算分
 score0 = my["game"]["score"]
 grab(0)
-move_to((c[0], c[1], 0.38))
-move_to((c[0], c[1], TZ + GOAL["height"] + objs[0]["size"][2] + 0.10))
+move_to((c[0], c[1], 0.332))
+move_to((c[0], c[1], TZ + GOAL["height"] + objs[0]["size"][2] + 0.052))
 step(90)
 check("hold_above_basket_no_score", my["game"]["score"] == score0 and my["attached"] is not None)
 set_curl(0.0, 15)
@@ -180,7 +182,7 @@ step(120)
 # 4. 靠近減速：在方塊正上方用固定的手速往下壓，記錄手臂跟手的比例
 set_curl(0.0, 5)
 xy = np.array(objs[0]["xy"])
-move_to((xy[0], xy[1], 0.40))
+move_to((xy[0], xy[1], 0.352))
 g["_my_place_object"](0, xy)
 step(30)
 top = pose(0)[2] + objs[0]["size"][2] / 2

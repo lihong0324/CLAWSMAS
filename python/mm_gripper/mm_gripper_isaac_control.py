@@ -74,18 +74,20 @@ MY_SLOW_MIN = 0.4
 MY_FINGER_R = 0.075           # 夾爪張開時指尖圍成的圓半徑 (m)
 
 _TABLE_Z = float(MY_TABLE["z"]) if "MY_TABLE" in globals() else 0.12
-# 工作空間（TCP）：最低點讓張開的指尖剛好在桌面上方（指尖比 TCP 低約 5 cm）
-MY_WS_MIN = np.array([0.25, -0.45, _TABLE_Z + 0.055])
-MY_WS_MAX = np.array([0.75, 0.45, 0.70])
+# 工作空間（TCP）：最低點讓張開的指尖剛好在桌面上方（張開的指尖只比 TCP 低約 2 mm）
+# TCP 在三爪指墊接觸點（mm_gripper_setup.py 的 MY_TCP_OFFSET_FROM_HAND），比 Franka 原廠 TCP 低 48 mm；
+# 以 TCP 高度為準的參數都照這個換算過，手臂 / 指尖的實際位置跟原本一樣（原本最低 _TABLE_Z + 0.055、最高 0.70）
+MY_WS_MIN = np.array([0.25, -0.45, _TABLE_Z + 0.007])
+MY_WS_MAX = np.array([0.75, 0.45, 0.652])
 MY_REACH_CENTER = np.array([0.0, 0.0, 0.333])   # 肩 (fr3_joint2)
-MY_WRIST_OFFSET = np.array([0.0, 0.0, 0.21])    # 腕部中心 - TCP（夾爪朝下）
+MY_WRIST_OFFSET = np.array([0.0, 0.0, 0.258])   # 腕部中心 - TCP（夾爪朝下）
 MY_REACH_RADIUS = 0.78
 MY_REACH_MIN_RADIUS = 0.34
-MY_LOW_REACH_Z = 0.20
+MY_LOW_REACH_Z = 0.152
 MY_LOW_REACH_RADIUS = 0.75
 
 # ---- IK（同 mm_class）----
-MY_EE_CANDIDATES = (("fr3_hand_tcp", np.zeros(3)), ("fr3_hand", np.array([0.0, 0.0, 0.1034])))
+MY_EE_CANDIDATES = (("fr3_hand_tcp", np.zeros(3)), ("fr3_hand", np.array([0.0, 0.0, 0.1514])))
 MY_KP_POS = 6.0
 MY_KP_ROT = 4.0
 MY_MAX_LIN_VEL = 0.6
@@ -139,8 +141,8 @@ MY_ASSIST_CLOSE = 0.35        # 三爪根部命令平均 >= 這個值 = 夾
 MY_ASSIST_RELEASE = 0.20      # < 這個值 = 放開（手張開到 80%）
 MY_ASSIST_CENTER_SEC = 0.1    # 拉到三指中間的時間常數
 MY_ASSIST_TAU = 0.05          # 物體追目標位置的時間常數 (s)，越小越「黏」
-MY_ASSIST_HANG = 0.02         # 物體頂面至少在 TCP 下方多少（手指近端連桿最低到 TCP 下方 1.6 cm）
-MY_ASSIST_TIP_BELOW = 0.05    # 張開的指尖在 TCP 下方多少 (m)
+MY_ASSIST_HANG = -0.028       # 物體頂面至少在 TCP 下方多少（負的 = TCP 上方 2.8 cm；手指近端連桿最低到 TCP 上方 3.2 cm）
+MY_ASSIST_TIP_BELOW = 0.002   # 張開的指尖在 TCP 下方多少 (m)
 # 指尖至少要比物體頂面低這麼多才能夾 (m)。原本物體中心在 TCP 下方 20 cm 內都算，夾爪懸在物體上方握拳，
 # 物體就吊在夾爪下面被帶走（懸空夾）
 MY_ASSIST_MIN_OVERLAP = 0.02
@@ -157,7 +159,7 @@ MY_ASSIST_GRIP_LEAD_DEG = 6.0
 # 物體中心離 TCP 正下方軸線的水平距離上限 (m)：夾爪張開時指尖圍成約 15 cm 的圓。
 # 越大越容易夾到（0.11 = 偏 10 cm 也夾得到；0.09 = 要對到 8 cm 以內，稍微有點難度）
 MY_ASSIST_RADIUS = 0.09
-MY_ASSIST_ABOVE_MAX = 0.03    # 物體中心最多可以比 TCP 高多少 (m)
+MY_ASSIST_ABOVE_MAX = 0.078   # 物體中心最多可以比 TCP 高多少 (m)
 MY_ASSIST_HINT_HEIGHT = 0.20  # 指尖在物體頂面上方這個高度內、還不夠低 -> 提示「再往下」
 
 # 手勢端「專業模式」可以即時調整的參數：名稱 -> (全域變數, 下限, 上限)。封包裡的 params 會套用到這些變數，
@@ -776,7 +778,7 @@ def _my_near_basket(xy, r):
 def _my_spawn_xy(i, tcp, others):
     for _ in range(200):
         xy = _my_rng.uniform(MY_SPAWN_MIN, MY_SPAWN_MAX)
-        p = np.array([xy[0], xy[1], _TABLE_Z + 0.05])
+        p = np.array([xy[0], xy[1], _TABLE_Z + 0.002])     # TCP 高度（TCP 搬到指墊前是 + 0.05）
         if _my_near_basket(xy, rules.footprint_radius(MY_OBJECTS[i])) or np.linalg.norm(xy - tcp[:2]) < 0.12:
             continue
         if any(np.linalg.norm(xy - q[:2]) < 0.17 for k, q in enumerate(others) if k != i):

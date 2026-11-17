@@ -3,7 +3,7 @@
 #
 # 以 mm_class/mm_setup.py 為基礎，多做「夾東西」需要的事。全部寫在 session layer：
 # 存場景檔（Ctrl+S）時不會帶進 mm_demo.usd，關掉重開就恢復原狀。
-# （唯一的例外是三個物體的位置 / 姿態 / 縮放，一定要寫在 root layer，原因見 _build_scene）
+# （例外是三個物體的位置 / 姿態 / 縮放、fr3_hand_tcp 的 translate，一定要寫在 root layer，原因見 _build_scene）
 #   1. 停掉舊的 callback / 鍵盤訂閱 / 視窗 / UDP socket（mm_class、fr3_* 腳本留下的也一起停）
 #   2. 停用場景殘留物（空殼剛體、舊測試標記）
 #   3. 夾爪：取消碰撞體群組的 Instanceable、幫沒有碰撞體的手指補 Collider、綁高摩擦材質
@@ -38,7 +38,13 @@ from isaacsim.core.prims import Articulation, RigidPrim
 # ------------------------------------------------------------
 ROBOT_PRIM_PATH = "/World/fr3"
 GRIPPER_ROOT = "/World/fr3/a_FigV2ASM"
-HOME_ARM_DEG = None                 # None = 場景 USD 存的姿態（TCP 約在 (0.52, 0.17, 0.53)）
+HOME_ARM_DEG = None                 # None = 場景 USD 存的姿態（TCP 約在 (0.52, 0.17, 0.48)）
+# 三爪 TCP（同 Three_jaw_clamp/python/fr3_setup.py）：fr3_hand_tcp 原本在 fr3_hand 前方 0.1034 m（Franka 原廠兩指夾爪的 TCP），
+#   只到三爪指尖那一節的關節；往指尖方向多 48 mm = 指墊接觸點。執行時搬，不改 mm_demo.usd。
+#   夾爪朝下時，同一個手臂姿態的 TCP 比原本低 48 mm：mm_gripper_isaac_control.py 裡以 TCP 高度為準的參數都已換算過
+MY_TCP_OFFSET_FROM_HAND = (0.0, 0.0, 0.1514)
+TCP_PRIM_PATH = f"{ROBOT_PRIM_PATH}/fr3_hand_tcp"
+TCP_JOINT_PATH = f"{ROBOT_PRIM_PATH}/fr3_hand/fr3_hand_tcp_joint"
 
 DISABLE_EMPTY_RIGID_BODIES = True
 DISABLE_PRIMS = ["/World/_grasp_point_test_markers", "/World/_npz_grasp_viz", "/World/mm_game"]
@@ -350,11 +356,35 @@ def _build_scene(mat):
     print(f"[場景] 桌子（桌面 z={MY_TABLE['z']:.2f}）、籃子、物體 {[o['name'] for o in MY_OBJECTS]}")
 
 
+def _setup_tcp():
+    """把 fr3_hand_tcp 的固定關節與節點姿態搬到 MY_TCP_OFFSET_FROM_HAND（兩邊一起改，PhysX 才不會把它拉回去）"""
+    joint = stage.GetPrimAtPath(TCP_JOINT_PATH)
+    tcp = stage.GetPrimAtPath(TCP_PRIM_PATH)
+    if not joint.IsValid() or not tcp.IsValid():
+        print(f"[TCP] 找不到 {TCP_JOINT_PATH} 或 {TCP_PRIM_PATH}，TCP 維持場景原本的位置")
+        return
+    off = Gf.Vec3f(*MY_TCP_OFFSET_FROM_HAND)
+    old = UsdPhysics.FixedJoint(joint).GetLocalPos0Attr().Get()
+    UsdPhysics.FixedJoint(joint).GetLocalPos0Attr().Set(off)
+    hand = UsdGeom.XformCache().GetLocalToWorldTransform(joint.GetParent())
+    p = hand.Transform(Gf.Vec3d(*MY_TCP_OFFSET_FROM_HAND))
+    local = UsdGeom.XformCache().GetLocalToWorldTransform(tcp.GetParent()).GetInverse().Transform(p)
+    # translate 寫在 root layer：fr3_hand_tcp 是 PhysX 會動的連桿，session layer 有值的話合成後的 USD 姿態
+    # 會一直停在初始位置（同 _build_scene 的物體）。固定關節的 localPos0 PhysX 不會改，留在 session layer
+    with Usd.EditContext(stage, stage.GetRootLayer()):
+        for op in UsdGeom.Xformable(tcp).GetOrderedXformOps():
+            if op.GetOpType() == UsdGeom.XformOp.TypeTranslate:
+                op.Set(Gf.Vec3f(local) if op.GetPrecision() == UsdGeom.XformOp.PrecisionFloat else local)
+                break
+    print(f"[TCP] fr3_hand_tcp 相對 fr3_hand：{tuple(round(v, 4) for v in old)} -> {MY_TCP_OFFSET_FROM_HAND}")
+
+
 with Usd.EditContext(stage, _session):
     _disable_leftovers()
     _mat = _material()
     _setup_gripper(_mat)
     _build_scene(_mat)
+    _setup_tcp()
 
 # ------------------------------------------------------------
 # 5. World / 機器人 / 物體

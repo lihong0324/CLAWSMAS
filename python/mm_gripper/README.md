@@ -301,7 +301,7 @@ headless 實測（直接下指令、不經過相機；簡單模式的指令 = �
 | Isaac 端參數（`mm_gripper_isaac_control.py` 開頭） | 說明 |
 |---|---|
 | `MY_MAX_SPEED` / `MY_FOLLOW_TAU` | 目標點最快速度 0.30 m/s / 追手的平滑時間常數 |
-| `MY_WS_MIN` / `MY_WS_MAX` | 工作空間（最低點 = 桌面 + 5.5 cm） |
+| `MY_WS_MIN` / `MY_WS_MAX` | 工作空間（TCP 最低點 = 桌面 + 0.7 cm，張開的指尖剛好在桌面上方） |
 | `MY_DISTAL_CURL_DEG` | 末節最多往內勾幾度（35°） |
 | `MY_GRIP_MAX_LEAD_DEG` | 接觸限壓：關節目標最多領先實際角度幾度（15°，決定夾持力上限） |
 | `MY_GRASP_ASSIST` | 夾取輔助開關（預設開） |
@@ -315,6 +315,7 @@ headless 實測（直接下指令、不經過相機；簡單模式的指令 = �
 | `MY_GOAL_SETTLE_SEC` | 物體在籃子裡靜止多久算得分 |
 
 桌子、物體、籃子的位置與尺寸在 `mm_gripper_setup.py` 開頭（`MY_TABLE` / `MY_OBJECTS` / `MY_GOAL`）。
+TCP（末端控制點）在三爪的指墊接觸點：`mm_gripper_setup.py` 的 `MY_TCP_OFFSET_FROM_HAND` = fr3_hand 前方 0.1514 m（跟 Three_jaw_clamp 一樣；`mm_demo.usd` 原本是 Franka 兩指夾爪的 0.1034 m），執行時才搬，不改場景檔。畫面上的「末端」座標就是這個點。
 長條的長軸跟 C 爪的方向垂直（`MY_OBJECTS` 的 `yaw`）：夾爪姿態固定朝下（操作中不會轉手腕），這樣擺時三指都夾在窄邊兩側。
 
 ## 相機解析度 640×480（減少卡頓）
