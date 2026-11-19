@@ -211,7 +211,8 @@ class Hud:
         cv2.addWeighted(overlay, PANEL_ALPHA, frame, 1.0 - PANEL_ALPHA, 0, dst=frame)
 
         r, l = mapper.right, mapper.left
-        self._draw_home_zones(frame, mapper, w, h, s)
+        if info.get("stage") not in ("calib", "ready"):   # 開場（校正 / 等開始）手臂不動，不用叫人把手放進圓圈
+            self._draw_home_zones(frame, mapper, w, h, s)
         if l.landmarks is not None:
             col = SAGE if l.mode == LEFT_CLUTCH else (MIST if l.mode == LEFT_CAMERA else STONE)
             self._draw_skeleton(frame, l.landmarks, col, s)
@@ -631,8 +632,11 @@ class Hud:
             cv2.circle(img, (x0 + bw - pad - int((tut["total"] - 1 - k) * 18 * s), y0 + int(20 * s)), max(3, int(5 * s)),
                        col if done or k == tut["index"] - 1 else STONE, -1 if done else max(1, int(2 * s)), cv2.LINE_AA)
         self.text.put(img, tut["title"], (cx, y0 + int(52 * s)), 26 * s, IVORY, "cm", weight="regular")
-        tail = "" if tut["done"] else "　（T 跳過）"
-        self.text.put(img, tut["hint"] + tail, (cx, y0 + int(80 * s)), 15 * s, STONE, "cm")
+        self.text.put(img, tut["hint"], (cx, y0 + int(80 * s)), 15 * s, STONE, "cm")
+        if not tut["done"]:                                # 跳過按鈕：貼在教學框右上角外面（滑鼠點 / 按 T）
+            gap, bh2, bw2 = int(6 * s), int(32 * s), int(150 * s)
+            self._button(img, (x0 + bw - bw2, y0 - gap - bh2, x0 + bw, y0 - gap), "跳過教學（T）",
+                         ("tutorial", "skip"), s)
 
     def _draw_too_far(self, img, w, h, s, pro, minimap):
         """手在畫面上太小：上方中間，遊玩 / 專業 / 教學 / 校正都顯示（手不見了之後還會多留幾秒）。
@@ -651,12 +655,45 @@ class Hud:
         self.text.put(img, "手離鏡頭太遠，靠近一點", (cx, y0 + int(22 * s)), 22 * s, CLAY, "cm", weight="regular")
         self.text.put(img, "手在畫面上太小，快要抓不到了", (cx, y0 + int(48 * s)), 14 * s, IVORY, "cm")
 
+    def _draw_intro(self, img, title, lines, buttons, w, h, s):
+        """開場流程的提示框（畫面中間）：標題 + 說明 + 一排按鈕 [(文字, action), ...]，第一個是主要按鈕"""
+        bw, pad = int(480 * s), int(18 * s)
+        bh = int((70 + 26 * len(lines) + 56) * s)
+        x0, y0 = w // 2 - bw // 2, h // 2 - bh // 2
+        overlay = img.copy()
+        cv2.rectangle(overlay, (x0, y0), (x0 + bw, y0 + bh), BG, -1)
+        cv2.addWeighted(overlay, 0.88, img, 0.12, 0, dst=img)
+        cv2.rectangle(img, (x0, y0), (x0 + bw, y0 + bh), SAND, max(1, int(2 * s)), cv2.LINE_AA)
+        cx = w // 2
+        self.text.put(img, title, (cx, y0 + int(36 * s)), 28 * s, SAND, "cm", weight="regular")
+        for k, line in enumerate(lines):
+            self.text.put(img, line, (cx, y0 + int((72 + 26 * k) * s)), 16 * s, IVORY, "cm")
+        bh2, gap = int(36 * s), int(12 * s)
+        widths = [int(190 * s) if k == 0 else int(130 * s) for k in range(len(buttons))]
+        bx, by = cx - (sum(widths) + gap * (len(buttons) - 1)) // 2, y0 + bh - pad - bh2
+        for k, ((label, action), bw2) in enumerate(zip(buttons, widths)):
+            self._button(img, (bx, by, bx + bw2, by + bh2), label, action, s, on=k == 0, size=17 if k == 0 else 15)
+            bx += bw2 + gap
+
     def _draw_center_messages(self, img, out, info, w, h, s):
         c = (w // 2, h // 2)
         if out.too_far:
             pro = info.get("mode", "pro") == "pro"
             self._draw_too_far(img, w, h, s, pro, pro and bool(info.get("telem")))
         calib = info.get("calib")
+        stage = info.get("stage")
+        if stage == "calib" and calib is None:
+            self._draw_intro(img, "開始前：校正手部",
+                             ["右手依序張開、握拳，大約 7 秒"],
+                             [("按 K 開始校正", ("calib", "start")), ("跳過校正", ("calib", "skip"))], w, h, s)
+            self._draw_status(img, info, c, s)
+            return
+        if stage == "ready":
+            self._draw_intro(img, "準備好了！",
+                             ["物體會放回原位、分數歸零", "想再看一次教學可以按 T"],
+                             [("按空白鍵開始遊戲", ("game", "start"))], w, h, s)
+            self._draw_status(img, info, c, s)
+            return
         if calib is not None:
             step, phase, prog = calib["progress"]
             R = int(60 * s)
@@ -666,8 +703,12 @@ class Hud:
             self.text.put(img, f"{step + 1}/{calib.get('total', 2)}", c, 26 * s, col, "cm", weight="regular")
             self.text.put(img, calib["instruction"], (c[0], c[1] + R + int(30 * s)), 24 * s, IVORY, "cm",
                           weight="regular")
-            self.text.put(img, "準備..." if phase == "prep" else "量測中，保持不動",
-                          (c[0], c[1] + R + int(62 * s)), 18 * s, col, "cm")
+            phase_text = "把右手舉到鏡頭前，看到手就開始" if calib.get("waiting") else \
+                ("準備..." if phase == "prep" else "量測中，保持不動")
+            self.text.put(img, phase_text, (c[0], c[1] + R + int(62 * s)), 18 * s, col, "cm")
+            bw2, bh2 = int(150 * s), int(32 * s)                  # 跳過：用原本的校正（沒校正過 = 預設值）
+            by = c[1] + R + int(86 * s)
+            self._button(img, (c[0] - bw2 // 2, by, c[0] + bw2 // 2, by + bh2), "跳過校正（K）", ("calib", "skip"), s)
             if calib.get("warning"):
                 self.text.put(img, calib["warning"], (c[0], c[1] - R - int(26 * s)), 20 * s, CLAY, "cm",
                               weight="regular")
@@ -695,6 +736,10 @@ class Hud:
             cv2.ellipse(img, c, (R, R), -90, 0, 360 * out.home_progress, MAUVE, max(3, int(6 * s)), cv2.LINE_AA)
             self.text.put(img, "回原位", c, 22 * s, MAUVE, "cm", weight="regular")
 
+        self._draw_status(img, info, c, s)
+
+    def _draw_status(self, img, info, c, s):
+        """暫停 / 相機錯誤 / 等 Isaac / 一般通知，和得分閃字（在左上離合框下方）"""
         msg = None
         if info.get("paused"):
             msg, col = "暫停中　按空白鍵繼續", MAUVE
@@ -705,6 +750,6 @@ class Hud:
         elif info.get("notice"):
             msg, col = info["notice"], MAUVE
         if msg:
-            self.text.put(img, msg, (c[0], int(206 * s)), 24 * s, col, "cm", weight="regular")   # 在左上離合框下方
+            self.text.put(img, msg, (c[0], int(206 * s)), 24 * s, col, "cm", weight="regular")
         if info.get("flash"):
             self.text.put(img, info["flash"], (c[0], int(250 * s)), 28 * s, SAND, "cm", weight="regular")

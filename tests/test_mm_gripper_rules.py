@@ -153,12 +153,14 @@ def test_tutorial_quick_drop_still_completes():
     assert t.update(True, _telem(score=4), 0.5)                                    # 還在第 5 步就放進去了
 
 
-def test_tutorial_done_is_saved(tmp_path):
-    path = str(tmp_path / "tuning.json")
-    t = tuning.Tuning(path=path)
-    assert not t.tutorial_done
-    t.set_tutorial_done()
-    assert tuning.Tuning(path=path).tutorial_done
+def test_tutorial_started_before_isaac_connects_uses_first_score():
+    t = tut.Tutorial()
+    t.start(None)                                                                  # 啟動時 Isaac 還沒連上
+    for telem in (_telem(score=3), _telem(above="cube", score=3), _telem(ready="cube", score=3),
+                  _telem(attached="cube", score=3)):
+        assert not t.update(True, telem, 0.0)                                      # 上一場留下的 3 分不算完成
+    assert t.step == 4
+    assert t.update(True, _telem(score=4), 0.5)
 
 
 # ------------------------------------------------------------

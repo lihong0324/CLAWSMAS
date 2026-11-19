@@ -232,7 +232,8 @@ class Calibration:
 
 
 class CalibrationSession:
-    """按 K 開始：依序擺兩個手勢，每個先準備 prep_sec 秒、再收集 capture_sec 秒的右手特徵（取中位數）
+    """遊戲開始前（新手教學之前）自動跑一次，之後按 K 可以重做：依序擺兩個手勢，
+    每個先準備 prep_sec 秒、再收集 capture_sec 秒的右手特徵（取中位數）。看到右手才開始計時
     每一步結束時檢查手勢對不對（張開那步要看到四指伸直、握拳那步要看到四指彎起），不對就重來那一步；
     結束後 report 列出每個特徵的量測值與是否採用，一個都沒採用就不存檔"""
 
@@ -261,6 +262,11 @@ class CalibrationSession:
         self._poses = []
 
     @property
+    def waiting(self):
+        """還沒看到右手、還沒開始計時"""
+        return self.t0 is None
+
+    @property
     def instruction(self):
         return self.STEPS[min(self.step, len(self.STEPS) - 1)][1]
 
@@ -277,6 +283,8 @@ class CalibrationSession:
         if self.done:
             return
         if self.t0 is None:
+            if hand is None:                    # 剛開始玩家可能還沒就位：等右手出現再計時，不要直接判失敗
+                return
             self.t0 = t
         el = t - self.t0
         name = self.STEPS[self.step][0]

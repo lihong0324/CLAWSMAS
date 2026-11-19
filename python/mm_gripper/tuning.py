@@ -69,7 +69,6 @@ class Tuning:
         self.path = path
         self.mode = MODE_PLAY
         self.values = {}                # 調過的參數 key -> 值（沒調過的不在裡面）
-        self.tutorial_done = False      # 新手教學看過了（第一次啟動才自動開始）
         self.load()
 
     # ---- 存檔 ----
@@ -81,7 +80,6 @@ class Tuning:
                 data = json.load(f)
             if data.get("mode") in MODES:
                 self.mode = data["mode"]
-            self.tutorial_done = bool(data.get("tutorial_done", False))
             for key, val in (data.get("params") or {}).items():
                 p = BY_KEY.get(key)
                 if p is not None and p.choices:
@@ -98,8 +96,7 @@ class Tuning:
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             with open(self.path, "w", encoding="utf-8") as f:
-                json.dump({"mode": self.mode, "tutorial_done": self.tutorial_done, "params": self.values}, f,
-                          indent=2, ensure_ascii=False)
+                json.dump({"mode": self.mode, "params": self.values}, f, indent=2, ensure_ascii=False)
         except OSError as e:
             print(f"[參數] 存檔失敗（{e}）")
 
@@ -112,11 +109,6 @@ class Tuning:
     def set_mode(self, mode):
         if mode in MODES and mode != self.mode:
             self.mode = mode
-            self.save()
-
-    def set_tutorial_done(self, done=True):
-        if done != self.tutorial_done:
-            self.tutorial_done = done
             self.save()
 
     def toggle_mode(self):

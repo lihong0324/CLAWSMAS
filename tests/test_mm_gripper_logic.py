@@ -401,6 +401,21 @@ def test_calibration_session_updates_ranges():
     assert all(out.grip[j].max() < 0.05 for j in "ABC")
 
 
+def test_calibration_waits_for_hand_before_timing():
+    cal = gl.Calibration()
+    sess = gl.CalibrationSession(cal, "3d", prep_sec=0.2, capture_sec=0.5)
+    t = 0.0
+    while t < 5.0:                                                 # 剛啟動、玩家還沒就位：不計時、不判失敗
+        t += DT
+        sess.update(None, t)
+    assert sess.waiting and sess.retries == 0 and not sess.warning and sess.progress(t) == (0, "prep", 0.0)
+    poses = {0: right(), 1: right(curl=FIST, thumb=(1.0, 1.0))}
+    while not sess.done and t < 15:
+        t += DT
+        sess.update(poses[min(sess.step, 1)], t)
+    assert sess.done and cal.source == "calibrated" and sess.retries == 0, sess.message
+
+
 def test_calibration_save_load(tmp_path):
     cal = gl.Calibration()
     cal.ranges["3d"]["A"] = ((11.0, 77.0), (22.0, 155.0))
