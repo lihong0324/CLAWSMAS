@@ -401,6 +401,21 @@ def test_calibration_session_updates_ranges():
     assert all(out.grip[j].max() < 0.05 for j in "ABC")
 
 
+def test_calibration_waits_for_hand_before_timing():
+    cal = gl.Calibration()
+    sess = gl.CalibrationSession(cal, "3d", prep_sec=0.2, capture_sec=0.5)
+    t = 0.0
+    while t < 5.0:                                                 # 剛啟動、玩家還沒就位：不計時、不判失敗
+        t += DT
+        sess.update(None, t)
+    assert sess.waiting and sess.retries == 0 and not sess.warning and sess.progress(t) == (0, "prep", 0.0)
+    poses = {0: right(), 1: right(curl=FIST, thumb=(1.0, 1.0))}
+    while not sess.done and t < 15:
+        t += DT
+        sess.update(poses[min(sess.step, 1)], t)
+    assert sess.done and cal.source == "calibrated" and sess.retries == 0, sess.message
+
+
 def test_calibration_save_load(tmp_path):
     cal = gl.Calibration()
     cal.ranges["3d"]["A"] = ((11.0, 77.0), (22.0, 155.0))
@@ -526,6 +541,111 @@ def test_calibration_without_difference_is_not_saved():
     assert sess.done and "失敗" in sess.message and cal.source == "default"
     assert json_dump(cal) == before
     assert all(line.strip().startswith("✗") for line in sess.report) and len(sess.report) == 6
+
+
+def short_fingers(hand, k=0.7):
+    """四指（不含拇指）縮短成 k 倍：模擬手指比較短的手（小朋友）"""
+    lm = hand.landmarks.copy()
+    for chain in (hg.INDEX, hg.MIDDLE, hg.RING, hg.PINKY):
+        base = lm[chain[0]].copy()
+        for i in chain[1:]:
+            lm[i] = base + (lm[i] - base) * k
+    return hg.Hand(landmarks=lm, has_z=True, label=hand.label)
+
+
+def test_extended_fingers_per_finger_threshold():
+    lm = right().landmarks
+    ext = gl.finger_extension(lm)
+    assert np.all(ext > 1.2)                                         # 張開：指尖比第二指節離手腕遠很多
+    assert gl.extended_fingers(lm) == (True,) * 4
+    thr = [1.15, ext[1] + 0.01, 1.15, 1.15]                          # 只把中指的門檻調到比自己的比例高
+    assert gl.extended_fingers(lm, thr) == (True, False, True, True)
+
+
+def test_calibration_learns_extend_ratio_for_short_fingers():
+    """手指短的人：手放鬆微彎時原本的門檻判斷不成張開，校正後用自己的門檻就可以"""
+    relaxed = short_fingers(right(curl={"A": (35, 35), "B": (35, 35)}, others_curl=(35, 35)))
+    assert gl.classify_pose(relaxed.landmarks) != gl.POSE_OPEN
+    cal = gl.Calibration()
+    sess = gl.CalibrationSession(cal, "3d", prep_sec=0.1, capture_sec=0.4)
+    _run_calib(sess, lambda s: short_fingers(right() if s.step == 0 else right(curl=FIST, thumb=(1.0, 1.0))))
+    assert sess.done and cal.source == "calibrated", sess.message
+    assert all(gl.EXTEND_RANGE[0] <= v < gl.EXTEND_RATIO for v in cal.extend_ratio)
+    assert sum("伸直比例" in line and "✓" in line for line in sess.report) == 4
+    assert gl.classify_pose(relaxed.landmarks, cal.extend_ratio) == gl.POSE_OPEN
+    point = short_fingers(right(curl={"A": (0, 0), "B": (85, 170)}, others_curl=(85, 170)))
+    fist = short_fingers(right(curl=FIST, others_curl=(85, 170)))
+    assert gl.classify_pose(point.landmarks, cal.extend_ratio) == gl.POSE_POINT
+    assert gl.classify_pose(fist.landmarks, cal.extend_ratio) == gl.POSE_FIST
+    m, c = gl.GestureMapper(calibration=cal), Clock()                 # 手勢處理（左右手）用校正後的門檻
+    c.run(m, [relaxed], 10)
+    assert m.right.pose == gl.POSE_OPEN
+
+
+def test_calibration_adult_extend_ratio_stays_near_default():
+    """一般大人的手：校正出來的門檻跟原本的 1.15 差不多（不會改變原本的手感）"""
+    cal = gl.Calibration()
+    sess = gl.CalibrationSession(cal, "3d", prep_sec=0.1, capture_sec=0.4)
+    _run_calib(sess, lambda s: right() if s.step == 0 else right(curl=FIST, thumb=(1.0, 1.0)))
+    assert all(abs(v - gl.EXTEND_RATIO) < 0.05 for v in cal.extend_ratio), cal.extend_ratio
+
+
+def test_calibration_extend_ratio_save_load(tmp_path):
+    import json
+    cal = gl.Calibration()
+    cal.extend_ratio = [1.05, 1.08, 1.10, 1.12]
+    path = str(tmp_path / "c.json")
+    cal.save(path)
+    assert gl.Calibration.load(path).extend_ratio == [1.05, 1.08, 1.10, 1.12]
+    with open(path, "w", encoding="utf-8") as f:                     # 舊的校正檔沒有這一項：用預設值
+        json.dump({"ranges": {}, "breadth_ratio": {"2d": 0.7}}, f)
+    assert gl.Calibration.load(path).extend_ratio == [gl.EXTEND_RATIO] * 4
+
+
+# ------------------------------------------------------------
+# 手太遠提示
+# ------------------------------------------------------------
+def test_too_far_warning_when_hand_is_small():
+    m, c = gl.GestureMapper(), Clock()
+    out = c.run(m, [right(scale=110.0)], 20)                         # 110 px / 1280 ≈ 8.6%：正常
+    assert not out.too_far
+    out = c.run(m, [right(scale=45.0)], 3)                           # 45 px ≈ 3.5%：幾次偵測才提示（去抖）
+    assert not out.too_far
+    out = c.run(m, [right(scale=45.0)], 5)
+    assert out.too_far
+    out = c.run(m, [right(scale=54.0)], 5)                           # 54 px ≈ 4.2%，介於兩個門檻之間：維持提示（不會一直閃）
+    assert out.too_far
+    out = c.run(m, [right(scale=110.0)], 1)                          # 靠近了：馬上取消
+    assert not out.too_far
+
+
+def test_too_far_warning_survives_flaky_detection_and_hand_loss():
+    m, c = gl.GestureMapper(), Clock()
+    small = [right(scale=45.0)]
+    for _ in range(6):                                               # 太遠時偵測斷斷續續：照樣累積
+        c.run(m, small, 1)
+        out = c.run(m, [], 2)
+    assert out.too_far
+    out = c.run(m, [], int(4.0 / DT))                                # 手不見了：提示多留幾秒
+    assert out.too_far
+    out = c.run(m, [], int(1.5 / DT))                                # 超過 far_hold_sec：取消
+    assert not out.too_far
+
+
+def test_too_far_warning_also_for_left_hand():
+    m, c = gl.GestureMapper(), Clock()
+    out = c.run(m, [right(), hg.synthetic_hand(LEFT_C, 45.0, label="Left")], 10)
+    assert out.too_far
+
+
+def test_tutorial_hint_when_too_far():
+    tut = _load("mm_gripper_tutorial", "tutorial.py")
+    t = tut.Tutorial()
+    t.start()
+    t.update(False, None, 0.0, too_far=True)
+    assert "靠近" in t.view()["hint"]
+    t.update(False, None, 0.1, too_far=False)
+    assert "靠近" not in t.view()["hint"]
 
 
 def json_dump(cal):

@@ -2,7 +2,8 @@
 # 新手教學：一步一步帶著玩一次（純邏輯，不碰相機 / OpenCV，可離線測試）
 #
 # 每一步看手勢端的離合狀態和 Isaac 端的遙測判斷有沒有做到，做到了自動進下一步；
-# 做到一半失敗（物體掉了、夾爪移開了）就退回前面的步驟重來。第一次啟動自動開始，按 T 跳過 / 重新開始。
+# 做到一半失敗（物體掉了、夾爪移開了）就退回前面的步驟重來。每次啟動都先教學（手部校正之後），
+# 按畫面上的「跳過教學」或 T 跳過；完成 / 跳過之後按空白鍵才開始遊戲。不在教學時按 T = 重新看一次。
 # ============================================================
 
 import numpy as np
@@ -29,24 +30,29 @@ class Tutorial:
         self._score0 = 0
         self._drop_t = None
         self._clutch = False
+        self._too_far = False
 
     def start(self, telem=None):
         self.active, self.step, self.done_t = True, 0, None
         self._lost_t = self._drop_t = None
-        self._score0 = _score(telem)
+        self._score0 = _score(telem) if telem else None     # 還沒連上 Isaac：收到第一份遙測再記
 
     def stop(self):
         self.active, self.done_t = False, None
 
-    def update(self, clutch, telem, now):
-        """每一幀呼叫。回傳 True = 這一幀剛完成整個教學（呼叫端存檔「教過了」）"""
+    def update(self, clutch, telem, now, too_far=False):
+        """每一幀呼叫。回傳 True = 這一幀剛完成整個教學（呼叫端存檔「教過了」）
+        too_far：手在畫面上太小（ControlOutput.too_far），放手進圓圈的那一步改提示「靠近一點」"""
+        self._too_far = too_far
         if self.done_t is not None and now - self.done_t > DONE_SEC:
             self.done_t = None
         if not self.active:
             return False
         self._clutch = clutch
         t = telem or {}
-        if self.step >= 3 and _score(t) > self._score0:       # 動作比較快、一口氣放進去了也算
+        if self._score0 is None and telem:
+            self._score0 = _score(t)
+        if self.step >= 3 and self._score0 is not None and _score(t) > self._score0:       # 動作比較快、一口氣放進去了也算
             self.active, self.done_t = False, now
             return True
         if self.step > 0 and not clutch:                     # 手暫時離開畫面：停在這一步，放回圓圈就繼續
@@ -98,10 +104,12 @@ class Tutorial:
             title, hint = STEPS[self.step]
             if self.step > 0 and not self._clutch:
                 title, hint = "把右手放回右邊的圓圈", "放回去就從這一步繼續"
+            if self._too_far and (self.step == 0 or not self._clutch):
+                hint = "手離鏡頭太遠：往鏡頭靠近，直到上面的提示消失"
             return {"index": self.step + 1, "total": len(STEPS), "title": title, "hint": hint, "done": False}
         if self.done_t is not None:
-            return {"index": len(STEPS), "total": len(STEPS), "title": "完成！你已經會玩了",
-                    "hint": "按 T 可以再看一次教學", "done": True}
+            return {"index": len(STEPS), "total": len(STEPS), "title": "教學完成！",
+                    "hint": "按空白鍵開始遊戲", "done": True}
         return None
 
 

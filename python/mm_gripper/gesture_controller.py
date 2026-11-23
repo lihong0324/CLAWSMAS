@@ -272,14 +272,54 @@ def main():
     stalled = False
     stall_gaps = []             # 這次使用期間每一次卡頓的長度（秒）
     session_t0 = time.monotonic()
-    calib = None
     infer_ms = 0.0
     recorder = VideoRecorder()
     tutorial = Tutorial()
     default_cfg = build_config(args)        # 沒套存檔的設定 = 參數面板的「預設值」
-    if not tuning.tutorial_done:
-        tutorial.start()                    # 第一次玩：自動開始新手教學（按 T 跳過）
-        print("[教學] 第一次啟動，開始新手教學（按 T 跳過）")
+
+    # 開場流程：按 K 校正手部 -> 新手教學 -> 按空白鍵開始遊戲（校正 / 教學都可以跳過）。stage：
+    #   "calib" 等玩家按 K / 校正中，"tutorial" 教學中，"ready" 教學結束、等空白鍵，"play" 遊戲中
+    #   "calib" / "ready" 時手臂不動（跟暫停一樣）
+    stage = "play"
+    calib = None
+
+    def start_tutorial():
+        nonlocal stage
+        stage = "tutorial"
+        tutorial.start(link.telem if link.connected else None)
+        print("[教學] 開始新手教學（點「跳過教學」或按 T 跳過）")
+
+    def toggle_calib():
+        """K / 校正按鈕：沒在校正 = 開始；校正中 = 取消（開場時 = 跳過校正，接著教學）"""
+        nonlocal calib
+        if calib is None:
+            calib = CalibrationSession(calibration, kind)
+            print(f"[校正] 開始（{kind}）：{calib.instruction}")
+        else:
+            calib = None
+            print("[校正] 跳過，用原本的設定" if stage == "calib" else "[校正] 取消")
+            if stage == "calib":
+                start_tutorial()
+
+    def end_tutorial(reason):
+        """教學完成 / 跳過：等玩家按空白鍵才開始遊戲"""
+        nonlocal stage
+        tutorial.stop()
+        stage = "ready"
+        print(f"[教學] {reason}，按空白鍵開始遊戲")
+
+    def start_game():
+        """物體放回原位、分數歸零，正式開始（教學時的分數不算）"""
+        nonlocal stage, paused
+        stage, paused = "play", False
+        link.fire(proto.EVENT_RESET_GAME)
+        print("[遊戲] 開始")
+
+    if mouse is None:                       # 滑鼠模式的手是假的，不校正（校正結果會存檔，蓋掉真的手量出來的值）
+        stage = "calib"
+        print("[校正] 按 K 開始手部校正（點「跳過校正」跳過）")
+    else:
+        start_tutorial()
 
     try:
         while True:
@@ -328,6 +368,8 @@ def main():
                             print(f"[校正] 已存到 {CALIB_PATH}")
                         notice, notice_until = calib.message, now + 3.0
                         calib = None
+                        if stage == "calib":
+                            start_tutorial()
                 if out.event == "home" and not paused:
                     link.fire(proto.EVENT_HOME)
                 if prev_clutch and not out.clutch:
@@ -358,17 +400,29 @@ def main():
                 elif action[0] == "reset":
                     tuning.reset(cfg, MapperConfig(), mapper, link.telem if link.connected else None)
                     print("[參數] 全部恢復預設值")
+                elif action == ("calib", "start") and calib is None:
+                    toggle_calib()
+                elif action == ("calib", "skip"):
+                    if calib is not None:
+                        toggle_calib()
+                    elif stage == "calib":
+                        print("[校正] 跳過，用原本的設定")
+                        start_tutorial()
+                elif action == ("tutorial", "skip") and tutorial.active:
+                    end_tutorial("跳過")
+                elif action == ("game", "start") and stage == "ready":
+                    start_game()
             clicks.clear()
 
             if new_frame or now - last_send_t >= SEND_PERIOD:
-                link.send(out, paused or calib is not None, tuning.isaac_params())
+                link.send(out, paused or calib is not None or stage in ("calib", "ready"), tuning.isaac_params())
                 last_send_t = now
             link.poll()
 
             if new_frame:
-                if tutorial.update(out.clutch, link.telem if link.connected else None, now):
-                    tuning.set_tutorial_done()
-                    print("[教學] 完成")
+                if calib is None and tutorial.update(out.clutch, link.telem if link.connected else None, now,
+                                                     out.too_far):
+                    end_tutorial("完成")
                 game = (link.telem or {}).get("game") or {}
                 score = game.get("score")
                 if last_score is not None and score is not None and score > last_score:
@@ -387,9 +441,11 @@ def main():
                     "calib": None if calib is None else {"progress": calib.progress(now),
                                                          "instruction": calib.instruction,
                                                          "warning": calib.warning,
+                                                         "waiting": calib.waiting,
                                                          "total": len(calib.STEPS)},
                     "rec": recorder.elapsed(now) if recorder.active else None,
                     "tutorial": tutorial.view(),
+                    "stage": stage,
                     "mode": tuning.mode,
                     "params": tuning.rows(cfg, link.telem if link.connected else None, default_cfg)
                     if tuning.mode == MODE_PRO else None,
@@ -403,7 +459,9 @@ def main():
             key = cv2.waitKey(1 if new_frame else 3) & 0xFF
             if key in (ord("q"), 27):
                 break
-            if key == ord(" "):
+            if key == ord(" ") and stage == "ready":
+                start_game()
+            elif key == ord(" "):
                 paused = not paused
                 print("[狀態] 暫停" if paused else "[狀態] 繼續")
             elif key == ord("h"):
@@ -434,21 +492,13 @@ def main():
                     recorder.start(now)
             elif key == ord("t"):
                 if tutorial.active:
-                    tutorial.stop()
-                    tuning.set_tutorial_done()
-                    print("[教學] 跳過")
-                else:
-                    tutorial.start(link.telem if link.connected else None)
-                    print("[教學] 重新開始")
+                    end_tutorial("跳過")
+                elif stage != "calib":
+                    start_tutorial()
             elif key == ord("p"):
                 print(f"[狀態] {'專業' if tuning.toggle_mode() == MODE_PRO else '遊玩'}模式")
             elif key == ord("k"):
-                if calib is None:
-                    calib = CalibrationSession(calibration, kind)
-                    print(f"[校正] 開始（{kind}）：{calib.instruction}")
-                else:
-                    calib = None
-                    print("[校正] 取消")
+                toggle_calib()
             elif key in (ord("["), ord("]")) and mouse is not None:
                 mouse.zoom(1 if key == ord("]") else -1)
             elif key == ord("m") and mouse is None:

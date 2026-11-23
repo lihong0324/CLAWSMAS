@@ -48,21 +48,33 @@ LEFT_CLUTCH = "clutch"
 LEFT_CAMERA = "camera"
 
 _FINGER_TIPS = ((8, 6), (12, 10), (16, 14), (20, 18))   # (指尖, 第二指節) 食指/中指/無名指/小指
+# 伸直的門檻（指尖到手腕 / 第二指節到手腕）。錄影實測大人：張開 1.31~1.35、握拳 0.57~0.71，
+# 1.15 大約在「握拳 + 0.7 × (張開 - 握拳)」。手指比較短的人（小朋友）張開時比例比較小，校正時改用自己的值
+EXTEND_RATIO = 1.15
+EXTEND_SPLIT = 0.7              # 校正：門檻 = 握拳 + EXTEND_SPLIT × (張開 - 握拳)
+EXTEND_RANGE = (1.0, 1.25)      # 校正出來的門檻限制在這個範圍
+EXTEND_MIN_SPAN = 0.3           # 張開跟握拳的比例至少差這麼多才採用（不然維持原值）
 
 
 # ------------------------------------------------------------
 # 手形（左手離合 / 視角、回原位手勢用；只看 2D，兩種後端都適用）
 # ------------------------------------------------------------
-def extended_fingers(lm, ratio=1.15):
-    """(食指, 中指, 無名指, 小指) 是否伸直：指尖離手腕比第二指節離手腕遠 ratio 倍以上"""
+def finger_extension(lm):
+    """(食指, 中指, 無名指, 小指) 的「指尖到手腕 / 第二指節到手腕」比例：伸直 > 1、彎起來 < 1"""
     p = np.asarray(lm, dtype=float)[:, :2]
     w = p[hg.WRIST]
-    return tuple(bool(np.linalg.norm(p[tip] - w) > ratio * np.linalg.norm(p[pip] - w))
-                 for tip, pip in _FINGER_TIPS)
+    return np.array([np.linalg.norm(p[tip] - w) / max(np.linalg.norm(p[pip] - w), 1e-6) for tip, pip in _FINGER_TIPS])
 
 
-def classify_pose(lm):
-    idx, mid, ring, pinky = extended_fingers(lm)
+def extended_fingers(lm, ratio=EXTEND_RATIO):
+    """(食指, 中指, 無名指, 小指) 是否伸直：指尖離手腕比第二指節離手腕遠 ratio 倍以上
+    ratio 可以是一個數字（四指共用）或四個數字（每指各自的門檻，校正量出來的）"""
+    thr = np.broadcast_to(np.asarray(ratio, dtype=float), (4,))
+    return tuple(bool(r > t) for r, t in zip(finger_extension(lm), thr))
+
+
+def classify_pose(lm, ratio=EXTEND_RATIO):
+    idx, mid, ring, pinky = extended_fingers(lm, ratio)
     n = idx + mid + ring + pinky
     if n >= 3:
         return POSE_OPEN
@@ -95,6 +107,34 @@ class PoseDebouncer:
             if self.frames <= 1:
                 self.state, self._count = pose, 0
         return self.state
+
+
+class TooFarMonitor:
+    """一隻手「離鏡頭太遠」的提示：看每次偵測到的手在畫面上多大（手掌長度 / 畫面寬）。
+    用偵測次數而不是時間去抖：手太遠時偵測本來就斷斷續續，沒偵測到的幀不算數（不會把提示取消）"""
+
+    def __init__(self):
+        self.on = False
+        self._small = 0
+        self._last_seen = None
+
+    def reset(self):
+        self.on, self._small, self._last_seen = False, 0, None
+
+    def update(self, frac, t, cfg):
+        """frac：這一幀偵測到的手掌長度 / 畫面寬；None = 這一幀沒偵測到"""
+        if frac is None:
+            if self._last_seen is not None and t - self._last_seen > cfg.far_hold_sec:
+                self.reset()
+            return self.on
+        self._last_seen = t
+        if frac < cfg.far_warn_frac:
+            self._small += 1
+            if self._small >= cfg.far_warn_frames:
+                self.on = True
+        elif frac > cfg.far_ok_frac:
+            self.on, self._small = False, 0
+        return self.on
 
 
 class OneEuroFilter:
@@ -144,7 +184,7 @@ def shape_radial(vec, deadzone, expo):
 
 
 # ------------------------------------------------------------
-# 校正（每個人的手不一樣：張開 / 握拳時的角度、手掌寬長比）
+# 校正（每個人的手不一樣：張開 / 握拳時的角度、手掌寬長比、手指伸直的比例）
 # ------------------------------------------------------------
 CALIB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calib", "hand_calib.json")
 
@@ -153,13 +193,15 @@ CALIB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calib", "
 class Calibration:
     ranges: dict = field(default_factory=lambda: json.loads(json.dumps(hg.DEFAULT_RANGES)))
     breadth_ratio: dict = field(default_factory=lambda: {"3d": 0.70, "2d": 0.70})
+    # 手形判斷的伸直門檻（食指 / 中指 / 無名指 / 小指，只看 2D 所以兩種後端共用；左右手共用同一組）
+    extend_ratio: list = field(default_factory=lambda: [EXTEND_RATIO] * 4)
     source: str = "default"
 
     def finger_range(self, kind, jaw):
         return self.ranges[kind][jaw]
 
     def to_json(self):
-        return {"ranges": self.ranges, "breadth_ratio": self.breadth_ratio}
+        return {"ranges": self.ranges, "breadth_ratio": self.breadth_ratio, "extend_ratio": self.extend_ratio}
 
     def save(self, path=CALIB_PATH):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -180,6 +222,9 @@ class Calibration:
                         cal.ranges[kind][key] = rng
                 if kind in data.get("breadth_ratio", {}):
                     cal.breadth_ratio[kind] = float(data["breadth_ratio"][kind])
+            ext = data.get("extend_ratio")
+            if isinstance(ext, list) and len(ext) == 4:
+                cal.extend_ratio = [float(np.clip(v, *EXTEND_RANGE)) for v in ext]
             cal.source = path
         except (OSError, ValueError, TypeError) as e:
             print(f"[校正] 讀取 {path} 失敗（{e}），使用預設值")
@@ -187,11 +232,15 @@ class Calibration:
 
 
 class CalibrationSession:
-    """按 K 開始：依序擺兩個手勢，每個先準備 prep_sec 秒、再收集 capture_sec 秒的右手特徵（取中位數）
+    """遊戲開始前（新手教學之前）自動跑一次，之後按 K 可以重做：依序擺兩個手勢，
+    每個先準備 prep_sec 秒、再收集 capture_sec 秒的右手特徵（取中位數）。看到右手才開始計時
     每一步結束時檢查手勢對不對（張開那步要看到四指伸直、握拳那步要看到四指彎起），不對就重來那一步；
     結束後 report 列出每個特徵的量測值與是否採用，一個都沒採用就不存檔"""
 
     EXPECT = {"open": POSE_OPEN, "fist": POSE_FIST}
+    # 檢查手勢對不對用的伸直門檻：張開那步放寬（指尖比第二指節遠就算），手指比較短的人
+    # 用原本的門檻可能判斷不成張開，這一步就一直重來、量不到自己的值
+    CHECK_RATIO = {"open": EXTEND_RANGE[0], "fist": EXTEND_RATIO}
     MAX_RETRY = 2
 
     STEPS = (
@@ -213,6 +262,11 @@ class CalibrationSession:
         self._poses = []
 
     @property
+    def waiting(self):
+        """還沒看到右手、還沒開始計時"""
+        return self.t0 is None
+
+    @property
     def instruction(self):
         return self.STEPS[min(self.step, len(self.STEPS) - 1)][1]
 
@@ -229,6 +283,8 @@ class CalibrationSession:
         if self.done:
             return
         if self.t0 is None:
+            if hand is None:                    # 剛開始玩家可能還沒就位：等右手出現再計時，不要直接判失敗
+                return
             self.t0 = t
         el = t - self.t0
         name = self.STEPS[self.step][0]
@@ -239,8 +295,9 @@ class CalibrationSession:
             self.samples[name].append({
                 "feats": {j: list(feats[j]) for j in JAWS},
                 "ratio": B / max(L, 1e-6),
+                "ext": list(finger_extension(hand.landmarks)),
             })
-            self._poses.append(classify_pose(hand.landmarks))
+            self._poses.append(classify_pose(hand.landmarks, self.CHECK_RATIO[name]))
         if el >= self.prep_sec + self.capture_sec:
             n = len(self._poses)
             ok_frac = self._poses.count(self.EXPECT[name]) / n if n else 0.0
@@ -263,6 +320,20 @@ class CalibrationSession:
     def _median(self, name, getter):
         vals = [getter(s) for s in self.samples[name]]
         return float(np.median(vals)) if vals else None
+
+    def _finish_extend(self):
+        """手形判斷的伸直門檻：每根手指取「握拳 + EXTEND_SPLIT × (張開 - 握拳)」"""
+        for k, label in enumerate(("食指", "中指", "無名指", "小指")):
+            o = self._median("open", lambda s: s["ext"][k])
+            c = self._median("fist", lambda s: s["ext"][k])
+            old = self.cal.extend_ratio[k]
+            if o - c < EXTEND_MIN_SPAN:
+                self.report.append(f"  ✗ {label}伸直比例：張開 {o:.2f} / 握拳 {c:.2f}，差異太小"
+                                   f"（至少要 {EXTEND_MIN_SPAN:.2f}），維持原值 {old:.2f}")
+                continue
+            thr = float(np.clip(c + EXTEND_SPLIT * (o - c), *EXTEND_RANGE))
+            self.cal.extend_ratio[k] = thr
+            self.report.append(f"  ✓ {label}伸直比例：張開 {o:.2f} / 握拳 {c:.2f} → 門檻 {thr:.2f}")
 
     def _finish(self):
         self.done = True
@@ -301,6 +372,7 @@ class CalibrationSession:
             return
         rng.update(new_rng)
         self.cal.breadth_ratio[self.kind] = float(np.clip(self._median("open", lambda s: s["ratio"]), 0.4, 1.2))
+        self._finish_extend()
         self.cal.source = "calibrated"
         self.message = (f"校正完成 {accepted}/6" + (f"（{len(notes)} 項維持原值，詳見終端機）" if notes else ""))
 
@@ -358,6 +430,15 @@ class MapperConfig:
     # 延續追蹤的範圍（畫面寬的比例）：下一幀離上一幀位置超過這麼遠的手不是同一隻。畫面裡有第三隻手、
     # 或正在控制的手不見時，別的手不能頂替它繼續控制手臂
     track_gate: float = 0.18
+    # 手太遠提示：手掌長度（手腕到中指根部）/ 畫面寬低於 far_warn_frac 連續 far_warn_frames 次偵測 -> 提示「靠近一點」，
+    # 高於 far_ok_frac 才取消。MediaPipe 的手掌偵測把整張畫面縮成固定大小再找，所以門檻跟解析度無關；
+    # robustness_test.py 實測（縮小錄影）：左手（大多握拳，本來就比右手小）0.041 時還找得到 98%、0.033 時剩 40%；
+    # 右手 0.03~0.04 時 92%、再小就掉到 30% 以下。門檻 0.05 時找到率還有 99.5% 就一直提示，太早。
+    # 手因為太遠而不見之後，提示多留 far_hold_sec 秒（這時候最需要知道為什麼抓不到）
+    far_warn_frac: float = 0.04
+    far_ok_frac: float = 0.045
+    far_warn_frames: int = 5
+    far_hold_sec: float = 5.0
     pos_min_cutoff: float = 1.2
     pos_beta: float = 0.02
     size_min_cutoff: float = 0.6    # 手掌大小（深度）濾得比較重：1 像素誤差 ≈ 幾 mm 深度
@@ -423,6 +504,7 @@ class ControlOutput:
     cam_orbit: float = 0.0
     cam_zoom: float = 0.0
     waiting_right: bool = False     # 左手握著，但右手不在畫面裡
+    too_far: bool = False           # 手在畫面上太小（離鏡頭太遠），快要抓不到了
     home_progress: float = 0.0
     event: str = None
 
@@ -516,6 +598,7 @@ class GestureMapper:
                         for j in JAWS}
         self._f_left = OneEuroFilter(1.5, 0.01)
         self._pose = {s: PoseDebouncer(c.pose_frames) for s in ("right", "left")}
+        self._far = {s: TooFarMonitor() for s in ("right", "left")}
         self.clutch_on = False
         self.clutch_id = 0
         self.anchor = None
@@ -612,7 +695,7 @@ class GestureMapper:
 
         kind = "3d" if hand.has_z else "2d"
         lm = hand.landmarks
-        pose_now = classify_pose(lm)
+        pose_now = classify_pose(lm, self.cal.extend_ratio)
         if not st.present:
             self._pose["right"].reset(pose_now)
         st.present, st.last_seen, st.landmarks, st.has_z = True, t, lm, hand.has_z
@@ -684,7 +767,7 @@ class GestureMapper:
             self._f_left.reset()
             self._pose["left"].reset(POSE_OPEN)
             return
-        pose_now = classify_pose(hand.landmarks)
+        pose_now = classify_pose(hand.landmarks, self.cal.extend_ratio)
         if not st.present:
             self._pose["left"].reset(pose_now)
         st.present, st.last_seen, st.landmarks = True, t, hand.landmarks
@@ -740,6 +823,10 @@ class GestureMapper:
         return {"right": r.palm_px if r.present and r.ready else None,
                 "left": l.palm if l.present and l.ready else None}
 
+    def hand_size_frac(self, hand, w):
+        """手在畫面上多大：2D 手掌長度（手掌轉動時用寬度撐著，同 palm_size_px）/ 畫面寬"""
+        return hg.palm_size_px(hand.landmarks, use_z=False, breadth_ratio=self.cal.breadth_ratio["2d"]) / max(w, 1)
+
     def grasp_level(self):
         """食指 + 中指根部的彎曲度（把夾爪曲線還原回去）。夾爪曲線調多大，都是手指彎到一樣的程度就夾得住"""
         g = float(np.mean([self.right.grip["A"][0], self.right.grip["B"][0]]))
@@ -767,6 +854,10 @@ class GestureMapper:
             anchors = {side: self.home_px(side, w, h)[0] for side in ("right", "left")}
         sides = assign_hands(hands, w, self.cfg.assign, self._prev_positions(), anchors, self.cfg.track_gate)
         self.right_hand = sides["right"]            # 這一幀分配給右手的原始偵測（校正用）
+        too_far = False
+        for side, hand in sides.items():
+            frac = None if hand is None else self.hand_size_frac(hand, w)
+            too_far = self._far[side].update(frac, t, self.cfg) or too_far
         self._update_right(sides["right"], w, h, t)
         self._update_left(sides["left"], w, h, t)
         r, l, c = self.right, self.left, self.cfg
@@ -785,7 +876,7 @@ class GestureMapper:
         self.clutch_on = can
 
         out = ControlOutput(clutch=self.clutch_on, clutch_id=self.clutch_id,
-                            waiting_right=c.clutch_mode != "one_hand" and want and not can)
+                            waiting_right=c.clutch_mode != "one_hand" and want and not can, too_far=too_far)
         if self.clutch_on and c.arm_mode == "rate":
             # 搖桿：速度積分成位移再送出去（Isaac 端照位置對應的方式跟），新的 clutch_id 從 0 開始
             if self._virtual_id != self.clutch_id:
