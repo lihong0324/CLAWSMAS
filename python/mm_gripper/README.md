@@ -243,6 +243,91 @@ ISAAC_ARGS="--game-view" ./python/mm_gripper/run_mm_gripper.sh     # Isaac Sim �
 （選單 Window > UI Toggle Visibility / Fullscreen Mode）。想一啟動就這樣，加 `ISAAC_ARGS="--game-view"`
 （分開啟動時是 `launch_mm_gripper.py --game-view`）。面板隱藏後，連線 / 分數 / 夾爪狀態看相機視窗的 HUD 就可以。
 
+### 雙螢幕
+
+啟動器也會自動尋找 `~/Documents/Codex/isaacsim` 與
+`~/.local/share/mm-gesture-control/venv/bin/python`；`ISAAC_SIM_DIR`、`MM_PYTHON` 可覆寫路徑。
+
+- 螢幕 1：Isaac Sim 即時夾爪場景，上方品牌與分數，下方任務目標、累計放入件數、物件與夾爪開合。
+- 螢幕 2：前置鏡頭與手部骨架，右側目前操作、左右手偵測與可點擊快捷鍵，上方即時連線狀態及 FPS。
+
+介面採用提供的「手勢控制夾爪遊戲UI.zip」中 **3a 雙螢幕版**：米白底、黑色格線、紅色重點，
+以 1920×1080 設計比例呈現。實作為原生 Python UI（Isaac `omni.ui`／OpenCV + Pillow），不需要啟動網頁伺服器。
+鏡頭與 3D 場景都保留比例，空間不足時留黑邊，避免裁切手勢或夾爪。
+ZIP 內的截圖和範例讀數只作為設計參考，執行時使用即時資料；原有遊戲會重生物件，所以顯示累計件數而非固定「1 / 2」。
+介面預覽（合成手勢與示範資料）：[遊玩模式](../../docs/ui/camera-dashboard-preview.png)、
+[專業模式](../../docs/ui/camera-dashboard-pro-preview.png)。
+
+```bash
+./python/mm_gripper/run_mm_dual_screen.sh --list-monitors  # 列出編號、接頭名稱、位置
+./python/mm_gripper/run_mm_dual_screen.sh --dry-run        # 只檢查配置，不啟動相機／模擬器
+./python/mm_gripper/run_mm_dual_screen.sh usb              # 前置 USB 鏡頭（也是預設來源）
+./python/mm_gripper/run_mm_dual_screen.sh mouse            # 沒有相機時測試
+```
+
+預設使用系統主螢幕放 Isaac Sim、另一個螢幕放鏡頭。螢幕必須設定成「延伸」，不能鏡像。
+螢幕編號以 `--list-monitors` 的輸出為準，不一定等於系統設定顯示的編號。
+可以用接頭名稱或從 1 開始的編號指定，例如：
+
+```bash
+MM_SIM_MONITOR=2 MM_CAMERA_MONITOR=1 ./python/mm_gripper/run_mm_dual_screen.sh usb
+MM_SIM_MONITOR=DP-0 MM_CAMERA_MONITOR=HDMI-0 ./python/mm_gripper/run_mm_dual_screen.sh usb
+```
+
+自動偵測使用 Linux X11 的 `xrandr --listmonitors`，找不到兩個獨立螢幕時會提示並停止。
+也可以手動填入兩個螢幕的「寬 x 高 + X + Y」；支援負座標與不同解析度：
+
+```bash
+MM_SIM_GEOMETRY=1920x1080+0+0 MM_CAMERA_GEOMETRY=1920x1080+1920+0 \
+  ./python/mm_gripper/run_mm_dual_screen.sh usb
+```
+
+手動配置只省略螢幕偵測，仍需要桌面支援視窗定位。建議在 X11 工作階段執行；
+原生 Wayland 的 OpenCV 後端不支援移動視窗與這些全螢幕控制。
+鏡頭解析度仍由 `MM_ARGS="--width 1280 --height 720"` 控制，與螢幕尺寸分開。
+鏡頭視窗按 **F** 切換全螢幕、**P** 將右欄切換為專業參數面板、**Q / Esc** 結束；
+右欄的 H／R／O／空白／P／Q 按鈕也能用滑鼠操作。原有 K 校正、T 教學、G 夾爪鎖定、M 鏡像、V 錄影仍可使用。
+Isaac Sim 視窗按 **F11** 切換全螢幕；要使用編輯介面可改用原本啟動方式。
+快捷鍵需先點選對應視窗。相機尚未連線或畫面中斷時，狀態仍會更新，且不會把舊的追蹤結果顯示成即時偵測。
+`MM_PYTHON`、`ISAAC_SIM_DIR`、`MM_ARGS`、`ISAAC_ARGS` 仍可使用；雙螢幕入口會固定套用螢幕位置、全螢幕、
+兩個新版介面及鏡頭遊玩模式。原本的 `run_mm_gripper.sh` 仍照原方式開啟視窗。
+
+分開試用新版介面，或回到舊版：
+
+```bash
+# 只看鏡頭新版 UI，不需要 Isaac Sim 或相機（滑鼠模擬）
+python python/mm_gripper/gesture_controller.py --source mouse --ui dashboard --mode play
+# Isaac Sim 端新版 UI
+~/isaacsim6.0.1/python.sh python/mm_gripper/launch_mm_gripper.py --dashboard
+# 舊版 HUD / 編輯介面
+./python/mm_gripper/run_mm_gripper.sh usb
+```
+
+### 聖誕場景
+
+夾爪版預設使用「聖誕禮物工坊」：松綠工作桌、奶油白收集籃、紅／金／綠三種可夾物件，
+搭配禮物緞帶、背景聖誕樹、星星、暖色燈串與雪地。原有遊戲規則、物件尺寸、質量、摩擦與碰撞設定不變。
+樹與背景禮物放在夾取區外；裝飾只有外觀，不加入碰撞。物件上的緞帶會跟著物件移動與轉動。
+[場景預覽](../../docs/ui/christmas-scene-preview.png) 使用實際 USD 幾何離線渲染；Isaac 的燈光與夾爪姿勢可能略有不同。
+
+直接使用原本啟動指令即可，也能切換主題：
+
+```bash
+./python/mm_gripper/run_mm_dual_screen.sh usb
+MM_SCENE_THEME=classic ./python/mm_gripper/run_mm_dual_screen.sh usb  # 原始配色與場景
+# 分開啟動時：
+~/isaacsim6.0.1/python.sh python/mm_gripper/launch_mm_gripper.py --dashboard --scene-theme christmas
+```
+
+使用 Script Editor 時，可在執行 setup 前設定 `MM_SCENE_THEME = "classic"` 或 `"christmas"`。
+主題使用可移除的 session 子圖層，重跑 setup 會先清理舊裝飾；不需要改寫 `mm_demo.usd` 或機器人資產。
+
+場景圖層的離線檢查可在額外安裝 `usd-core` 後執行：
+`python -m pytest tests/test_mm_christmas_scene.py -q`。
+這會驗證主題重建／移除、物件動態位置與物理屬性保留；完整物理遊玩仍以 Isaac Sim 回歸測試為準。
+
+### 連線與分開啟動
+
 **啟動時出現「UDP 埠 50566 綁定失敗（Address already in use）」**：上一個 Isaac Sim 還開著（或還在關閉中）。
 關掉舊的視窗、等它完全結束再啟動；找不到視窗就 `pkill -f launch_mm_gripper.py`。
 

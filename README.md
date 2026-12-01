@@ -86,6 +86,18 @@ python -m pytest tests -q                          # 全部通過 = 環境正常
 ./python/mm_gripper/run_mm_gripper.sh <手機 IP 或 /dev/videoN 或 usb 或 mouse>
 ```
 
+雙螢幕使用：主螢幕全螢幕顯示 Isaac Sim 夾爪場景，第二螢幕顯示前置 USB 鏡頭與完整操作資訊：
+
+```bash
+./python/mm_gripper/run_mm_dual_screen.sh usb
+```
+
+可選擇或交換螢幕；啟動前先用 `--dry-run` 檢查配置。
+詳見 [雙螢幕設定](python/mm_gripper/README.md#雙螢幕)。
+
+夾爪場景預設為聖誕禮物工坊（樹、燈串、禮物與雪地）。用 `MM_SCENE_THEME=classic` 可切回原場景；
+詳見 [聖誕場景](python/mm_gripper/README.md#聖誕場景)。
+
 ## 測試
 
 ```bash

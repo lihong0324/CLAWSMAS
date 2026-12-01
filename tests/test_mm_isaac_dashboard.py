@@ -1,0 +1,115 @@
+"""Offline checks for presentation values and an uncropped camera layout."""
+
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python" / "mm_gripper"))
+from isaac_dashboard import IsaacDashboard, dashboard_layout, dashboard_state, gripper_openness
+
+
+class DashboardStateTests(unittest.TestCase):
+    def test_score_is_cumulative_and_uses_every_scene_object(self):
+        shared = {
+            "my": {"game": {"score": 27}, "cmd": {"paused": False}},
+            "MY_OBJECTS": [
+                {"name": "cube", "color": (0.851, 0.353, 0.290)},
+                {"name": "cylinder", "color": (0.925, 0.729, 0.235)},
+                {"name": "bar", "color": (0.243, 0.553, 0.784)},
+            ],
+        }
+        state = dashboard_state(shared, {"A": .1, "B": .2, "C": .3})
+        self.assertEqual(state.score, 27)
+        self.assertEqual(state.placed_text, "累計放入 27 件")
+        self.assertEqual([o.name for o in state.objects], ["方塊", "圓柱", "長條"])
+        self.assertEqual(state.objects[0].color, (0.851, 0.353, 0.290))
+        self.assertEqual(state.openness_percent, 80)
+        self.assertEqual(state.active_segments, 8)
+        shared["my"]["game"]["score"] = 0
+        self.assertEqual(dashboard_state(shared, {}).placed_text, "累計放入 0 件")
+
+    def test_openness_comes_from_measured_joints_and_clamps_overclose(self):
+        shared = {"my": {"grip_cmd": {"A": [0, 0]}, "game": {"score": 1}}}
+        self.assertEqual(dashboard_state(shared, {"A": 1.2, "B": 1.2, "C": 1.2}).openness_percent, 0)
+        self.assertEqual(gripper_openness({"A": -.2, "B": 0, "C": 0}), 1.0)
+        self.assertAlmostEqual(gripper_openness({"A": 0, "B": .5, "C": 1}), .5)
+
+    def test_incomplete_or_invalid_measurement_is_unknown_not_fully_open(self):
+        for measurement in ({}, {"A": .2}, {"A": 0, "B": 0, "C": float("nan")},
+                            {"A": 0, "B": 0, "C": float("inf")},
+                            {"A": 0, "B": 0, "C": None}):
+            with self.subTest(measurement=measurement):
+                state = dashboard_state({}, measurement)
+                self.assertIsNone(state.openness_percent)
+                self.assertEqual(state.gripper_text, "待測量")
+                self.assertEqual(state.active_segments, 0)
+
+    def test_pause_and_unknown_object_names_remain_truthful(self):
+        state = dashboard_state({
+            "my": {"cmd": {"paused": True}},
+            "MY_OBJECTS": [{"name": "test object", "color": (.2, .4, .6)}],
+        }, {})
+        self.assertEqual(state.mode_text, "已暫停")
+        self.assertEqual(state.objects[0].name, "test object")
+
+
+class DashboardLayoutTests(unittest.TestCase):
+    def test_reference_chrome_proportions(self):
+        layout = dashboard_layout(1920, 1080)
+        self.assertEqual((layout.header_height, layout.footer_height), (88, 112))
+        self.assertEqual(layout.line, 2)
+
+    def test_resize_contains_entire_16_by_9_scene_between_header_and_footer(self):
+        for width, height in ((1920, 1080), (1280, 720), (2560, 1080), (1080, 1920), (800, 600)):
+            with self.subTest(width=width, height=height):
+                layout = dashboard_layout(width, height)
+                self.assertAlmostEqual(layout.viewport_width / layout.viewport_height, 16 / 9)
+                self.assertLessEqual(layout.viewport_width, width)
+                self.assertLessEqual(layout.viewport_height, layout.scene_height)
+                self.assertAlmostEqual(layout.viewport_width + 2 * layout.side_padding, width)
+                self.assertAlmostEqual(layout.viewport_height + 2 * layout.vertical_padding,
+                                       layout.scene_height)
+                self.assertAlmostEqual(layout.header_height + layout.footer_height
+                                       + layout.scene_height + 2 * layout.line, height)
+
+    def test_resize_uses_pixel_lengths_for_widget_setters_but_numbers_for_window(self):
+        # Kit constructor kwargs accept floats, but Widget.width/height setters
+        # require omni.ui.Length. Reproduce that specific native API contract.
+        class Pixel:
+            def __init__(self, value):
+                self.value = value
+
+        class StrictWidget:
+            def __setattr__(self, key, value):
+                if key in ("width", "height") and not isinstance(value, Pixel):
+                    raise TypeError("Widget dimension requires omni.ui.Length")
+                object.__setattr__(self, key, value)
+
+            def rebuild(self):
+                pass
+
+        dashboard = IsaacDashboard.__new__(IsaacDashboard)
+        dashboard._ui = SimpleNamespace(Pixel=Pixel)
+        dashboard._app_window = SimpleNamespace(get_ui_scale=lambda: 2,
+                                                 get_width=lambda: 2560,
+                                                 get_height=lambda: 1440)
+        dashboard._window = SimpleNamespace()
+        dashboard._viewport = SimpleNamespace(viewport_api=SimpleNamespace())
+        dashboard._size = None
+        for name in ("_header", "_footer", "_top_rule", "_bottom_rule", "_top_pad",
+                     "_bottom_pad", "_left_pad", "_right_pad", "_viewport_frame"):
+            setattr(dashboard, name, StrictWidget())
+        dashboard._resize()
+        self.assertEqual((dashboard._window.width, dashboard._window.height), (1280, 720))
+        self.assertAlmostEqual(dashboard._header.height.value, 720 * 88 / 1080)
+        self.assertAlmostEqual(dashboard._viewport_frame.width.value /
+                               dashboard._viewport_frame.height.value, 16 / 9)
+        width, height = dashboard._viewport.viewport_api.resolution
+        self.assertEqual(width / height, 16 / 9)
+        self.assertGreater(height, dashboard._viewport_frame.height.value)
+
+
+if __name__ == "__main__":
+    unittest.main()

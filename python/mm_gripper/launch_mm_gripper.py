@@ -11,8 +11,20 @@
 # 或直接用 run_mm_gripper.sh 兩邊一起開。
 # ============================================================
 
+import argparse
 import os
 import sys
+
+from display_layout import parse_geometry
+
+# 只取本腳本的顯示參數；Kit 的其他參數仍原封不動交給 SimulationApp。
+display_parser = argparse.ArgumentParser(add_help=False)
+display_parser.add_argument("--window-geometry", type=parse_geometry)
+display_parser.add_argument("--fullscreen", action="store_true")
+display_parser.add_argument("--dashboard", action="store_true")
+display_parser.add_argument("--scene-theme", choices=("christmas", "classic"),
+                            default=os.environ.get("MM_SCENE_THEME", "christmas"))
+display_args, _ = display_parser.parse_known_args()
 
 from isaacsim import SimulationApp
 
@@ -23,9 +35,14 @@ from isaac_cjk_font import chinese_font_args  # noqa: E402  面板中文字型�
 
 # python.sh 的 app 預設沒載入 Script Editor（Full 版才有），手動啟用，Window 選單才找得到
 HEADLESS = "--headless" in sys.argv
-GAME_VIEW = "--game-view" in sys.argv
-simulation_app = SimulationApp({"headless": HEADLESS, "width": 1920, "height": 1080,
-                                "extra_args": chinese_font_args() + ["--enable", "omni.kit.window.script_editor"]})
+# Kit 的 hideUi 會連自訂儀表板一起隱藏；儀表板自行隱藏編輯器視窗。
+GAME_VIEW = "--game-view" in sys.argv and not display_args.dashboard
+launch_config = {"headless": HEADLESS, "width": 1920, "height": 1080,
+                 "extra_args": chinese_font_args() + ["--enable", "omni.kit.window.script_editor"]}
+if display_args.window_geometry is not None and not HEADLESS:
+    g = display_args.window_geometry
+    launch_config.update(window_width=g.width, window_height=g.height)
+simulation_app = SimulationApp(launch_config)
 
 import omni.kit.app  # noqa: E402
 import omni.usd  # noqa: E402
@@ -46,6 +63,18 @@ for p in [USD_FILE_PATH] + SCRIPT_FILES:
         raise FileNotFoundError(p)
 
 app = omni.kit.app.get_app()
+if not HEADLESS and (display_args.window_geometry is not None or display_args.fullscreen):
+    import omni.appwindow
+    app_window = omni.appwindow.get_default_app_window()
+    app_window.set_fullscreen(False)
+    app_window.restore_window()
+    if display_args.window_geometry is not None:
+        g = display_args.window_geometry
+        app_window.resize(g.width, g.height)
+        app_window.move(g.x, g.y)
+    app.update()                       # 移動完成後才進全螢幕，使用目標螢幕
+    if display_args.fullscreen:
+        app_window.set_fullscreen(True)
 usd_context = omni.usd.get_context()
 print(f"[MY] 開啟場景 {USD_FILE_PATH}")
 usd_context.open_stage(USD_FILE_PATH)
@@ -54,7 +83,7 @@ for _ in range(60):                    # 等資產串流載入
 if usd_context.get_stage() is None:
     raise RuntimeError(f"場景開啟失敗: {USD_FILE_PATH}")
 
-shared_globals = {"__name__": "__main__"}
+shared_globals = {"__name__": "__main__", "MM_SCENE_THEME": display_args.scene_theme}
 for script_path in SCRIPT_FILES:
     print(f"\n========== 執行: {script_path} ==========")
     shared_globals["__file__"] = script_path            # 讓腳本找得到同資料夾的模組（game_rules.py）
@@ -72,14 +101,26 @@ if GAME_VIEW and not HEADLESS:
         import carb.settings
         carb.settings.get_settings().set("/app/window/hideUi", True)
         print(f"[MY] toggle_ui 動作不可用（{e}），改用 /app/window/hideUi")
-    print("[MY] 只顯示遊玩畫面：F7 = 顯示 / 隱藏介面，F11 = 全螢幕")
+    if not display_args.dashboard:
+        print("[MY] 只顯示遊玩畫面：F7 = 顯示 / 隱藏介面，F11 = 全螢幕")
+
+dashboard = None
+if display_args.dashboard and not HEADLESS:
+    from isaac_dashboard import IsaacDashboard
+    dashboard = IsaacDashboard(shared_globals)
+    print("[MY] 螢幕 1：即時夾爪場景、分數與任務資訊；F11 = 全螢幕")
 
 stepper = RealtimeStepper(shared_globals.get("world"))     # 模擬跟上真實時間（見 isaac_realtime.py）
 print("\n[MY] Isaac Sim 端就緒，等待手勢程式連線。")
-while simulation_app.is_running():
-    stepper.update(app)
-
-sock = shared_globals.get("_my_sock")
-if sock is not None:
-    sock.close()
-simulation_app.close()
+try:
+    while simulation_app.is_running():
+        stepper.update(app)
+        if dashboard is not None:
+            dashboard.update()
+finally:
+    if dashboard is not None:
+        dashboard.close()
+    sock = shared_globals.get("_my_sock")
+    if sock is not None:
+        sock.close()
+    simulation_app.close()

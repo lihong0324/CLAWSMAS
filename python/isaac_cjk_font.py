@@ -11,12 +11,18 @@
 #   simulation_app = SimulationApp({..., "extra_args": chinese_font_args()})
 #
 # 注意 Big5 字元表沒有 emoji，面板文字裡的 ⚠️ 之類還是會顯示成 ?。
+# 沒有語言擴充時，使用系統 Noto CJK 與專案內附的 UTF-8 字元表。
 # ============================================================
 
 import glob
 import os
 
 TC_EXT_GLOB = "~/.local/share/ov/data/exts/v2/omni.kit.language.traditional_chinese-*"
+SYSTEM_FONT_PATHS = (
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+)
+PROJECT_REGIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "isaac_cjk_chars.txt")
 
 
 def chinese_font_args():
@@ -29,6 +35,15 @@ def chinese_font_args():
                 f"--/app/font/customRegionFiles=[{','.join(regions)}]",
                 "--/app/font/overresolutionSize=66",   # 字很多，降低字型貼圖解析度才放得下
             ]
-    print("[字型] ⚠️ 找不到 omni.kit.language.traditional_chinese，面板中文會顯示成 ???。"
-          "用 isaac-sim.sh 開一次 Isaac Sim，Edit > Preferences > Language 選繁體中文即可安裝。")
+    # Kit's renderer tests use a plain UTF-8 character list for customRegionFiles.
+    # Keep the bundled subset small enough for the font atlas at startup.
+    for font in SYSTEM_FONT_PATHS:
+        if os.path.isfile(font) and os.path.isfile(PROJECT_REGIONS):
+            return [
+                f"--/app/font/customFontPath={font}",
+                f"--/app/font/customRegionFiles=[{PROJECT_REGIONS}]",
+                "--/app/font/overresolutionSize=66",
+            ]
+    print("[字型] 找不到繁中文字型，面板中文可能顯示成 ???。"
+          "請安裝系統 Noto CJK 字型，或在 Isaac Sim 的 Language 選繁體中文。")
     return []
