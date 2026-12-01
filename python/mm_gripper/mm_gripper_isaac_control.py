@@ -962,6 +962,7 @@ def _my_send_telem(tcp):
         "param_defaults": MY_PARAM_DEFAULTS,
         "game": {"state": g["state"], "score": g["score"], "elapsed": round(g["elapsed"], 1), "held": g["held"],
                  "goal": [float(MY_GOAL["center"][0]), float(MY_GOAL["center"][1]), float(MY_GOAL["half"])],
+                 "goal_color": list(MY_BASKET_COLOR),
                  "table": [MY_TABLE["min"][:2].tolist(), MY_TABLE["max"][:2].tolist()], "table_z": _TABLE_Z,
                  "objects": objs},
     }

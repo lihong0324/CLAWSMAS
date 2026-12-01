@@ -36,7 +36,8 @@
 #    "attached": "cube" | null, "assist_block": false,   沒夾好被放掉 -> 手張開再夾一次
 #    "params": {...}, "param_defaults": {...},      Isaac 端可調參數目前的值 / 預設值
 #    "game": {"state": "playing|off", "score": 3, "elapsed": 42.1, "held": "cube" | null,
-#             "goal": [x, y, half], "table": [[xmin, ymin], [xmax, ymax]], "table_z": 0.12,
+#             "goal": [x, y, half], "goal_color": [r, g, b],  # 可選：場景主題的籃子色（0~1）
+#             "table": [[xmin, ymin], [xmax, ymax]], "table_z": 0.12,
 #             "objects": [{"name": "cube", "pos": [x, y, z]}, ...]}}
 #
 # 這份檔案 Isaac Sim 端「不 import」（Script Editor 貼上執行時 sys.path 不含本資料夾），

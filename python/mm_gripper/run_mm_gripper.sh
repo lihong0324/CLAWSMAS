@@ -20,11 +20,22 @@ set -euo pipefail
 
 SRC="${1:-auto}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 支援本機以官方封裝安裝的 Isaac，以及獨立的手勢 venv；明確指定的環境變數優先。
+if [[ -z "${ISAAC_SIM_DIR:-}" && ! -x "$HOME/isaacsim6.0.1/python.sh" && -x "$HOME/Documents/Codex/isaacsim/python.sh" ]]; then
+    ISAAC_SIM_DIR="$HOME/Documents/Codex/isaacsim"
+fi
+if [[ -z "${MM_PYTHON:-}" && ! -x "$HOME/miniconda3/envs/mm_game/bin/python" && -x "$HOME/.local/share/mm-gesture-control/venv/bin/python" ]]; then
+    MM_PYTHON="$HOME/.local/share/mm-gesture-control/venv/bin/python"
+fi
 ISAAC_SIM_DIR="${ISAAC_SIM_DIR:-$HOME/isaacsim6.0.1}"
 MM_PYTHON="${MM_PYTHON:-$HOME/miniconda3/envs/mm_game/bin/python}"
 
 if [[ ! -x "$MM_PYTHON" ]]; then
     echo "找不到手勢端 python: $MM_PYTHON（先照 README 建立 conda 環境 mm_game，或設定 MM_PYTHON）" >&2
+    exit 1
+fi
+if [[ ! -x "$ISAAC_SIM_DIR/python.sh" ]]; then
+    echo "找不到 Isaac Sim: $ISAAC_SIM_DIR/python.sh（請設定 ISAAC_SIM_DIR 指向安裝目錄）" >&2
     exit 1
 fi
 

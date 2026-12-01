@@ -30,6 +30,7 @@ import numpy as np
 import hand_geometry as hg
 import mm_protocol as proto
 from camera_source import DEFAULT_SOURCE, VideoRecorder
+from display_layout import parse_geometry
 from gesture_logic import (CALIB_PATH, LEFT_CLUTCH, Calibration, CalibrationSession, ControlOutput,
                            GestureMapper, MapperConfig)
 from tuning import MODE_PRO, Tuning
@@ -82,6 +83,11 @@ def parse_args():
     ap.add_argument("--mode", choices=("play", "pro"), default=None,
                     help="畫面模式：play 遊玩（只留必要的提示）/ pro 專業（全部數據 + 參數面板）；預設沿用上次的")
     ap.add_argument("--font", default=None, help="中文字型路徑（預設自動找 Noto Sans CJK）")
+    ap.add_argument("--window-geometry", type=parse_geometry, default=None,
+                    help="鏡頭視窗大小與位置，例如 1920x1080+1920+0；不影響相機解析度")
+    ap.add_argument("--fullscreen", action="store_true", help="鏡頭與操作資訊全螢幕（F 切換）")
+    ap.add_argument("--ui", choices=("classic", "dashboard"), default="classic",
+                    help="classic 原有 HUD / dashboard 雙螢幕明亮格線介面")
     return ap.parse_args()
 
 
@@ -222,6 +228,8 @@ def main():
 
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(WINDOW, args.width, args.height)
+    fullscreen = args.fullscreen
+    display_configured = False
 
     mouse = cam = tracker = None
     backend_name = "滑鼠模擬"
@@ -233,14 +241,26 @@ def main():
         tracker = create_tracker(args.backend, args.yolo_weights, args.yolo_conf, args.yolo_imgsz,
                                  max_hands=cfg.max_hands)
         backend_name = tracker.name
-        cam = CameraSource(args.source, args.width, args.height, reader=args.reader).start()
+        cam = CameraSource(args.source, args.width, args.height, reader=args.reader)
+        try:
+            cam.start()
+        except RuntimeError as exc:
+            if args.ui != "dashboard":
+                raise
+            # 沒有第一幀也保留儀表板；不切換來源、不偽造相機影像。
+            # start() 失敗後不會自行重連，明確提示接妥相機再重啟。
+            cam.last_error = str(exc).split("\n", 1)[0] + "；請接妥相機後重新啟動"
+            print(f"[相機] {exc}")
     kind = "3d" if (mouse is not None or tracker.has_z) else "2d"
     try:
         cv2.setWindowTitle(WINDOW, f"{WINDOW} - {backend_name}")
     except cv2.error:
         pass
 
-    from hud import Hud
+    if args.ui == "dashboard":
+        from dashboard_hud import DashboardHud as Hud
+    else:
+        from hud import Hud
     hud = Hud(cfg, font_path=args.font)
     mapper = GestureMapper(cfg, calibration)
 
@@ -253,6 +273,15 @@ def main():
                 clicks.append(action)
                 return
         if mouse is not None:               # 滑鼠模式：其他的滑鼠動作 = 假手
+            if args.ui == "dashboard":
+                point = hud.camera_point(x, y)
+                if point is None:
+                    # 滑鼠移到側欄或黑邊即離開鏡頭；放開按鍵仍須解除抓握／離合。
+                    mouse.pos = None
+                    if event in (cv2.EVENT_LBUTTONUP, cv2.EVENT_RBUTTONUP):
+                        mouse._on_mouse(event, -1, -1, flags, param)
+                    return
+                x, y = point
             mouse._on_mouse(event, x, y, flags, param)
 
     cv2.setMouseCallback(WINDOW, on_mouse)
@@ -267,7 +296,9 @@ def main():
     last_score = None
     flash, flash_until = None, 0.0
     notice, notice_until = None, 0.0
-    frame = None
+    frame = np.zeros((args.height, args.width, 3), dtype=np.uint8) if args.ui == "dashboard" else None
+    last_draw_t = -1e9
+    click_keys = []
     shown_shape = None          # 目前視窗裡那張圖的大小（切換模式時圖的寬度會變，視窗跟著調）
     stalled = False
     stall_gaps = []             # 這次使用期間每一次卡頓的長度（秒）
@@ -333,7 +364,7 @@ def main():
                 time.sleep(1.0 / 60)
             else:
                 fid, raw = cam.read()
-                if fid != last_fid:
+                if fid != last_fid and raw is not None:
                     gap = now - last_frame_t
                     if last_fid >= 0 and gap > CAMERA_PAUSE_SEC:
                         stall_gaps.append(gap)
@@ -391,7 +422,9 @@ def main():
                 prev_clutch = False
 
             for action in clicks:                           # HUD 按鈕
-                if action[0] == "mode":
+                if action[0] == "key":
+                    click_keys.append(ord(action[1]))
+                elif action[0] == "mode":
                     tuning.set_mode(action[1])
                 elif action[0] == "param":
                     new = tuning.adjust(action[1], action[2], cfg, mapper, link.telem if link.connected else None)
@@ -420,24 +453,31 @@ def main():
             link.poll()
 
             if new_frame:
+                fps_n += 1
                 if calib is None and tutorial.update(out.clutch, link.telem if link.connected else None, now,
                                                      out.too_far):
                     end_tutorial("完成")
+            if now - fps_t >= 0.5:
+                fps, fps_t, fps_n = fps_n / (now - fps_t), now, 0
+
+            # 鏡頭卡住／還沒收到第一幀時，連線與暫停等資訊仍獨立刷新。
+            if new_frame or (args.ui == "dashboard" and now - last_draw_t >= 0.1):
+                last_draw_t = now
                 game = (link.telem or {}).get("game") or {}
                 score = game.get("score")
                 if last_score is not None and score is not None and score > last_score:
                     flash, flash_until = f"+{score - last_score} 放進籃子！", now + 1.2
                 last_score = score
-                fps_n += 1
-                if now - fps_t >= 0.5:
-                    fps, fps_t, fps_n = fps_n / (now - fps_t), now, 0
+                camera_stale = mouse is None and (last_fid < 0 or now - last_frame_t > CAMERA_STALE_SEC)
                 info = {
-                    "fps": fps, "paused": paused, "isaac_ok": link.connected,
+                    "fps": 0.0 if camera_stale else fps, "paused": paused, "isaac_ok": link.connected,
                     "backend": backend_name + (f" {infer_ms:.0f} ms" if tracker is not None else ""),
                     "telem": link.telem if link.connected else None,
                     "flash": flash if now < flash_until else None,
                     "notice": notice if now < notice_until else None,
-                    "camera_error": cam.last_error if cam is not None else None,
+                    "camera_error": ((cam.last_error or ("相機畫面中斷，等待重新連線" if camera_stale else None))
+                                     if cam is not None else None),
+                    "camera_stale": camera_stale,
                     "calib": None if calib is None else {"progress": calib.progress(now),
                                                          "instruction": calib.instruction,
                                                          "warning": calib.warning,
@@ -450,13 +490,31 @@ def main():
                     "params": tuning.rows(cfg, link.telem if link.connected else None, default_cfg)
                     if tuning.mode == MODE_PRO else None,
                 }
-                shown = hud.draw(frame, mapper, out, info)
+                shown = hud.draw(frame.copy(), mapper, out, info)
                 if shown.shape != shown_shape:              # 第一幀 / 切換模式：視窗照圖的比例調整
                     shown_shape = shown.shape               # （640x480 是 4:3，不要被拉成 16:9）
-                    cv2.resizeWindow(WINDOW, int(args.height * shown.shape[1] / shown.shape[0]), args.height)
+                    if not fullscreen:
+                        if args.window_geometry is not None:
+                            g = args.window_geometry
+                            cv2.resizeWindow(WINDOW, g.width, g.height)
+                        else:
+                            cv2.resizeWindow(WINDOW, int(args.height * shown.shape[1] / shown.shape[0]), args.height)
                 cv2.imshow(WINDOW, shown)
+                if not display_configured:
+                    # 先建立原生視窗並移到目標螢幕，再全螢幕，避免被放到主螢幕。
+                    cv2.waitKey(1)
+                    if args.window_geometry is not None:
+                        g = args.window_geometry
+                        cv2.resizeWindow(WINDOW, g.width, g.height)
+                        cv2.moveWindow(WINDOW, g.x, g.y)
+                        cv2.waitKey(1)
+                    if fullscreen:
+                        cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+                    display_configured = True
 
             key = cv2.waitKey(1 if new_frame else 3) & 0xFF
+            if key == 255 and click_keys:
+                key = click_keys.pop(0)
             if key in (ord("q"), 27):
                 break
             if key == ord(" ") and stage == "ready":
@@ -497,6 +555,11 @@ def main():
                     start_tutorial()
             elif key == ord("p"):
                 print(f"[狀態] {'專業' if tuning.toggle_mode() == MODE_PRO else '遊玩'}模式")
+            elif key == ord("f"):
+                fullscreen = not fullscreen
+                cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN,
+                                      cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
+                shown_shape = None
             elif key == ord("k"):
                 toggle_calib()
             elif key in (ord("["), ord("]")) and mouse is not None:

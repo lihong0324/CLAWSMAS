@@ -569,7 +569,9 @@ class Hud:
             poly(t[0], t[1], _hex("#55504B"), fill=True)
         if game.get("goal"):
             gx, gy, gh = game["goal"]
-            poly((gx - gh, gy - gh), (gx + gh, gy + gh), BASKET, max(2, int(3 * s)))      # 籃子
+            rgb = game.get("goal_color")
+            basket_color = tuple(int(v * 255) for v in reversed(rgb)) if rgb else BASKET
+            poly((gx - gh, gy - gh), (gx + gh, gy + gh), basket_color, max(2, int(3 * s)))
         bx, by = to_px((0.0, 0.0))
         if x0 <= bx <= x1 and y0 <= by <= y1:
             cv2.circle(img, (bx, by), max(3, int(5 * s)), STONE, 1, cv2.LINE_AA)
