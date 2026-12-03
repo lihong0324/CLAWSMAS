@@ -23,6 +23,7 @@ def _load(name, filename):
 rules = _load("mm_gripper_game_rules", "game_rules.py")
 tut = _load("mm_gripper_tutorial", "tutorial.py")
 tuning = _load("mm_gripper_tuning_rules", "tuning.py")
+sfx = _load("mm_gripper_sound_fx", "sound_fx.py")
 
 GOAL = {"center": np.array([0.42, -0.28]), "half": 0.11, "wall": 0.012, "height": 0.06}
 TZ = 0.12
@@ -32,12 +33,16 @@ CUBE = {"name": "cube", "shape": "box", "size": (0.081, 0.081, 0.081)}
 # ------------------------------------------------------------
 # 籃子
 # ------------------------------------------------------------
-def test_in_basket_counts_inside_and_below_rim_only():
+def test_in_basket_counts_any_height_above_the_basket_but_nothing_outside():
     s = CUBE["size"][2]
-    assert rules.in_basket((0.42, -0.28, TZ + s / 2), s, GOAL, TZ)                 # 平放在籃子裡
-    assert rules.in_basket((0.50, -0.20, TZ + s / 2 + 0.03), s, GOAL, TZ)          # 斜靠著牆（底部還在牆內）
-    assert not rules.in_basket((0.42, -0.28, TZ + 0.20), s, GOAL, TZ)              # 夾著停在籃子上方
-    assert not rules.in_basket((0.55, -0.28, TZ + s / 2), s, GOAL, TZ)             # 籃子外面
+    assert rules.in_basket((0.42, -0.28, TZ + s / 2), GOAL)                       # 平放在籃子裡
+    assert rules.in_basket((0.50, -0.20, TZ + s / 2 + 0.03), GOAL)                # 斜靠著牆
+    assert rules.in_basket((0.42, -0.28, TZ + 2.5 * s), GOAL)                     # 3 個疊起來的第三個
+    assert not rules.in_basket((0.55, -0.28, TZ + s / 2), GOAL)                   # 籃子前面（靠近鏡頭）
+    assert not rules.in_basket((0.26, -0.28, 0.04), GOAL)                         # 掉到籃子後面的地上
+    assert not rules.in_basket((0.42, -0.45, 0.04), GOAL)                         # 掉到籃子左邊的地上
+    assert not rules.in_basket((0.30, -0.28, TZ + 0.06), GOAL)                    # 卡在後牆上
+    assert not rules.in_basket((0.42, -0.05, TZ), GOAL)                           # 籃子右邊
 
 
 def test_near_basket_keeps_spawns_off_the_walls():
@@ -93,6 +98,85 @@ def test_outline_states_ready_and_held():
 
 
 # ------------------------------------------------------------
+# 一局遊戲：計時、籃子計分
+# ------------------------------------------------------------
+def _settle(game, i, seconds, settled_in=True, inside=True, dt=0.1):
+    events = []
+    for _ in range(int(round(seconds / dt))):
+        events.append(rules.update_basket(game, i, settled_in, inside, dt, 0.5, 0.5))
+    return [e for e in events if e]
+
+
+def test_object_in_basket_stays_scored_until_taken_out():
+    g = rules.new_game()
+    assert _settle(g, 0, 0.3) == [] and g["scored"] == set()          # 還沒靜止夠久
+    assert _settle(g, 0, 0.3) == ["in"] and g["scored"] == {0}
+    assert _settle(g, 0, 5.0) == [] and g["scored"] == {0}            # 放著不動：一直算，不會重置
+    assert _settle(g, 0, 0.3, settled_in=False, inside=True) == []    # 被碰到在晃、還在籃子裡：還是算
+    assert _settle(g, 0, 0.3, settled_in=False, inside=False) == []   # 夾出來一下下不算
+    assert _settle(g, 0, 0.3, settled_in=False, inside=False) == ["out"] and g["scored"] == set()
+
+
+def test_round_ends_when_time_is_up():
+    g = rules.new_game(rules.GAME_PLAYING, duration=60.0)
+    _settle(g, 1, 1.0)
+    for _ in range(599):
+        assert rules.round_step(g, 0.1, 3) is None
+    assert rules.round_step(g, 0.1, 3) == "time"
+    assert g["state"] == rules.GAME_FINISHED
+    assert g["result"] == {"reason": "time", "score": 1, "total": 3, "time_used": 60.0}
+    assert rules.round_step(g, 0.1, 3) is None and g["elapsed"] == 60.0     # 結束後不再計時
+
+
+def test_round_ends_early_when_all_objects_are_in():
+    g = rules.new_game(rules.GAME_PLAYING, duration=60.0)
+    for i in range(3):
+        _settle(g, i, 1.0)
+        rules.round_step(g, 1.0, 3)
+    assert g["state"] == rules.GAME_FINISHED and g["result"]["reason"] == "all"
+    assert g["result"]["score"] == 3 and g["result"]["time_used"] == 3.0
+
+
+def test_practice_counts_score_without_timer():
+    g = rules.new_game()
+    _settle(g, 0, 1.0)
+    assert rules.round_step(g, 100.0, 1) is None
+    assert g["state"] == rules.GAME_PRACTICE and g["elapsed"] == 0.0 and g["scored"] == {0}
+
+
+# ------------------------------------------------------------
+# 音效
+# ------------------------------------------------------------
+def _game_telem(state="playing", score=0, left=60.0, attached=None):
+    return {"attached": attached, "game": {"state": state, "score": score, "time_left": left, "held": None}}
+
+
+def test_sound_cues_follow_the_game():
+    c = sfx.GameCues()
+    assert c.update(_game_telem("practice")) == []
+    assert c.update(_game_telem("playing")) == ["start"]
+    assert c.update(_game_telem(attached="cube", left=50.0)) == ["grab"]
+    assert c.update(_game_telem(attached="cube", left=49.0)) == []                   # 一直夾著不重播
+    assert c.update(_game_telem(score=1, left=48.0)) == ["score"]
+    ticks = [c.update(_game_telem(score=1, left=t / 10)) for t in range(105, 0, -5)]
+    flat = [x for cue in ticks for x in cue]
+    assert flat.count("tick") == 7 and flat.count("tick_hi") == 3                   # 10~4 秒 tick、3~1 秒 tick_hi
+    assert c.update(_game_telem("finished", score=1, left=0.0)) == ["finish"]
+    assert c.update(_game_telem("practice", score=0)) == []                          # 換人歸零：不播
+    assert c.update(None) == [] and c.update(_game_telem("playing", score=0)) == []  # 斷線後重新連上：不誤播
+
+
+def test_sounds_are_synthesized(tmp_path):
+    paths = sfx.build_sounds(str(tmp_path))
+    assert set(paths) == {"music", *sfx.EFFECTS}
+    import wave
+    with wave.open(paths["music"]) as f:
+        assert abs(f.getnframes() / f.getframerate() - 24.0) < 0.01                  # 16 小節、160 BPM
+    loop = sfx.music_loop()
+    assert np.isfinite(loop).all() and abs(loop[0]) < 1e-6 and abs(loop[-1]) < 1e-6  # 頭尾淡出，循環不爆音
+
+
+# ------------------------------------------------------------
 # 新手教學
 # ------------------------------------------------------------
 def _telem(above=None, ready=None, attached=None, tcp=(0.5, 0.0, 0.3), score=0):
@@ -101,6 +185,15 @@ def _telem(above=None, ready=None, attached=None, tcp=(0.5, 0.0, 0.3), score=0):
 
 
 OVER_BASKET = (0.42, -0.28, 0.32)
+
+
+def _push_left(t, now, cam, sec=1.2):
+    """左手比食指推著 sec 秒（每 0.1 秒一幀）；回傳 (最後的時間, 有沒有完成教學)"""
+    done = False
+    for _ in range(int(sec / 0.1)):
+        now += 0.1
+        done = t.update(False, _telem(score=1), now, cam=cam) or done
+    return now, done
 
 
 def test_tutorial_walks_through_all_steps():
@@ -114,9 +207,18 @@ def test_tutorial_walks_through_all_steps():
         now += 0.1
     assert t.step == 5 and t.view()["title"].startswith("手張開")
     assert not t.update(True, _telem(tcp=OVER_BASKET), now)
-    assert t.update(True, _telem(tcp=OVER_BASKET, score=1), now + 0.6)             # 放進去得分 -> 完成
-    assert not t.active and t.view()["done"]
-    t.update(True, _telem(), now + 0.6 + tut.DONE_SEC + 0.1)
+    assert not t.update(True, _telem(tcp=OVER_BASKET, score=1), now + 0.6)         # 放進去得分 -> 接著教左手
+    assert t.step == tut.ARM_STEPS and t.view()["total"] == len(tut.STEPS) == 8
+    now += 0.6
+    now, done = _push_left(t, now, (0.0, 0.0, False))                              # 右手放開、左手還沒比食指：不動
+    assert not done and t.step == tut.ARM_STEPS and "食指" in t.view()["hint"]
+    now, done = _push_left(t, now, (0.0, 0.8, True))                               # 這一步要左右，上下不算
+    assert not done and t.step == tut.ARM_STEPS
+    now, done = _push_left(t, now, (-0.6, 0.0, True))
+    assert not done and t.step == tut.ARM_STEPS + 1 and t.view()["title"].startswith("左手食指往上")
+    now, done = _push_left(t, now, (0.0, 0.5, True))
+    assert done and not t.active and t.view()["done"]
+    t.update(True, _telem(), now + tut.DONE_SEC + 0.1)
     assert t.view() is None                                                        # 完成畫面顯示一下就收起來
 
 
@@ -150,7 +252,18 @@ def test_tutorial_quick_drop_still_completes():
     for telem in (_telem(score=3), _telem(above="cube", score=3), _telem(ready="cube", score=3),
                   _telem(attached="cube", score=3)):
         t.update(True, telem, 0.0)
-    assert t.update(True, _telem(score=4), 0.5)                                    # 還在第 5 步就放進去了
+    assert not t.update(True, _telem(score=4), 0.5)                                # 還在第 5 步就放進去了
+    assert t.step == tut.ARM_STEPS                                                 # -> 直接教左手
+
+
+def test_tutorial_baseline_follows_game_reset():
+    t = tut.Tutorial()
+    t.start(_telem(score=2))                                                       # 開始時 Isaac 還是上一局的分數
+    t.update(True, _telem(score=0), 0.0)                                           # 物體歸位、分數歸零
+    for telem in (_telem(above="cube"), _telem(ready="cube"), _telem(attached="cube")):
+        t.update(True, telem, 0.1)
+    t.update(True, _telem(score=1), 0.2)                                           # 放進一個就換左手
+    assert t.step == tut.ARM_STEPS
 
 
 def test_tutorial_started_before_isaac_connects_uses_first_score():
@@ -160,7 +273,8 @@ def test_tutorial_started_before_isaac_connects_uses_first_score():
                   _telem(attached="cube", score=3)):
         assert not t.update(True, telem, 0.0)                                      # 上一場留下的 3 分不算完成
     assert t.step == 4
-    assert t.update(True, _telem(score=4), 0.5)
+    t.update(True, _telem(score=4), 0.5)
+    assert t.step == tut.ARM_STEPS
 
 
 # ------------------------------------------------------------

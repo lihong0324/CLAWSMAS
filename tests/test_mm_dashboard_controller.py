@@ -19,7 +19,7 @@ import gesture_controller as controller
 from tuning import Tuning
 
 startup_failure = os.environ["MM_TEST_CAMERA_START_FAILURE"] == "1"
-cleanup = {"camera": False, "tracker": False}
+cleanup = {"camera": False, "tracker": False, "retry": False}
 
 class Camera:
     last_error = "相機未連線"
@@ -28,6 +28,7 @@ class Camera:
         if startup_failure:
             raise RuntimeError("沒有找到 USB 網路攝影機\n詳細排查方式")
         return self
+    def start_retry(self): cleanup["retry"] = True
     def read(self): return -1, None
     def stop(self): cleanup["camera"] = True
 
@@ -76,7 +77,7 @@ def now():
     clock[0] += 0.1
     return clock[0]
 
-sys.argv = ["gesture_controller.py", "--source", "usb", "--ui", "dashboard", "--mode", "play"]
+sys.argv = ["gesture_controller.py", "--source", "usb", "--ui", "dashboard", "--mode", "play", "--no-sound"]
 with patch.object(controller, "Tuning", lambda: Tuning(path="")), \
      patch.object(controller.IsaacLink, "send", send), \
      patch.object(controller.time, "monotonic", now), \
@@ -93,11 +94,13 @@ stages = list(dict.fromkeys(state["stage"] for state in states))
 assert stages == ["calib", "tutorial", "ready", "play"], states
 assert any(state["stage"] == "play" and state["paused"] for state in states), states
 assert states[-1]["mode"] == "pro", states
-assert commands[0] == (True, None) and (False, controller.proto.EVENT_RESET_GAME) in commands, commands
-assert cleanup == {"camera": True, "tracker": True}, cleanup
-if startup_failure:
+# 啟動 = 物體歸位、練習（不計時）；按開始 = 開始計時的一局
+assert commands[0] == (True, controller.proto.EVENT_RESET_GAME), commands
+assert (False, controller.proto.EVENT_START_GAME) in commands, commands
+assert cleanup == {"camera": True, "tracker": True, "retry": startup_failure}, cleanup
+if startup_failure:                                 # 開不起來：背景一直重試，接上相機就恢復（不用重開程式）
     assert "沒有找到 USB 網路攝影機" in states[0]["camera_error"], states[0]
-    assert "重新啟動" in states[0]["camera_error"], states[0]
+    assert "自動連線" in states[0]["camera_error"], states[0]
     assert "詳細排查方式" not in states[0]["camera_error"], states[0]
 print("dashboard camera outage + shortcut integration passed")
 '''

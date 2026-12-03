@@ -81,11 +81,18 @@ MAX_DEPENETRATION_VEL = 0.5            # 零件互相穿透時最多用 0.5 m/s 
 ARTICULATION_VEL_ITERS = 1             # TGS 求解器建議速度迭代 <= 1；場景設 16（啟動時那個 warning）
 
 # 桌子（靜態方塊）：桌面高度 table_z，手臂夾東西時 TCP 不用貼地（貼地時手臂接近水平伸直，重力力矩撐不住）
-MY_TABLE = {"min": np.array([0.28, -0.42, 0.0]), "max": np.array([0.72, 0.42, 0.12])}
+# 原本 x 0.28~0.72、y ±0.42：手臂往前（靠近鏡頭）伸到桌子外面時，落點圓圈掉到地上看不到。
+# 前面加長到 0.80（手臂最前面 0.75 + 落點圓圈）、左右加寬到 ±0.48，手臂工作空間（MY_WS_MIN / MY_WS_MAX）整個都在桌面上；
+# 後面（靠近手臂底座）不變
+MY_TABLE = {"min": np.array([0.28, -0.48, 0.0]), "max": np.array([0.80, 0.48, 0.12])}
 MY_TABLE["z"] = float(MY_TABLE["max"][2])
-# 籃子：把物體放進去就得分。half = 內側半寬（22 cm 見方），四面矮牆有碰撞（底就是桌面）。
+# 籃子：把物體放進去就得分。half = 內側半寬（26 cm 見方），四面矮牆有碰撞（底就是桌面）。
 #   牆不高（6 cm）：夾著物體不用抬很高就翻得過去；物體最長的長條（14 cm）斜著也放得進去
-MY_GOAL = {"center": np.array([0.42, -0.28]), "half": 0.11, "wall": 0.012, "height": 0.06}
+#   原本 22 cm 見方，小朋友常常放到牆上彈出去：加大到 26 cm
+#   擺在桌子左後角（畫面左邊 = -y、後面 = -x），牆外側跟桌邊切齊：手臂往最左、最後面推到底就在籃子上方
+#   （mm_gripper_isaac_control.py 還有「放進籃子輔助」：在籃子上方放手會被導進去）
+MY_GOAL = {"half": 0.13, "wall": 0.012, "height": 0.06}
+MY_GOAL["center"] = MY_TABLE["min"][:2] + MY_GOAL["half"] + MY_GOAL["wall"]       # (0.422, -0.338)
 MY_BASKET_COLOR = (0.604, 0.443, 0.282)          # 藤編棕
 MY_BASKET_FLOOR_COLOR = (0.769, 0.659, 0.510)
 MY_TABLE_COLOR = (0.333, 0.314, 0.294)

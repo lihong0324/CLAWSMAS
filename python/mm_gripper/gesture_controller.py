@@ -14,7 +14,7 @@
 #
 # 畫面模式：左上角的「遊玩 / 專業」按鈕（或按 P）切換。專業模式右邊多一欄參數面板，用滑鼠按 − / ＋ 調整
 #           （夾取範圍、手臂靈敏度…），調過的值存在 calib/tuning.json
-# 視窗按鍵：空白 暫停   H 回原位（視角也重設）   C 重設視角   R 重新開始（分數 + 物體）   O 張開夾爪
+# 視窗按鍵：空白鍵 暫停   H 回原位（視角也重設）   C 重設視角   R 重新開始（分數 + 物體）   O 張開夾爪
 #           G 鎖住 / 解鎖夾爪（搬運時手指亂動也不會鬆開）   K 校正手（張開 -> 握拳）
 #           - / = 手臂倍率 ×0.8 / ×1.25（敏感度）   V 開始 / 停止錄影   M 切換鏡像   Q / Esc 離開
 # ============================================================
@@ -30,8 +30,9 @@ import numpy as np
 import hand_geometry as hg
 import mm_protocol as proto
 from camera_source import DEFAULT_SOURCE, VideoRecorder
+from sound_fx import GameCues, Sound
 from display_layout import parse_geometry
-from gesture_logic import (CALIB_PATH, LEFT_CLUTCH, Calibration, CalibrationSession, ControlOutput,
+from gesture_logic import (CALIB_PATH, LEFT_CAMERA, LEFT_CLUTCH, Calibration, CalibrationSession, ControlOutput,
                            GestureMapper, MapperConfig)
 from tuning import MODE_PRO, Tuning
 from tutorial import Tutorial
@@ -42,6 +43,7 @@ SEND_PERIOD = 1.0 / proto.CMD_RATE_HZ
 # 省電時 ping 常跳到 100~300 ms）；卡住期間手臂本來就停在原地、心跳照送，所以不用太早放開（原本 0.6 秒，
 # 實際錄影 102 秒裡放開了 29 次）。畫面恢復時手若已經移動很多，GestureMapper 的跳動偵測（15 cm）會重新定錨
 CAMERA_STALE_SEC = 1.5
+ISAAC_TIMEOUT_SEC = 2.0     # 這麼久沒收到 Isaac 遙測才算斷線
 CAMERA_PAUSE_SEC = 0.3     # 超過這麼久沒新畫面算一次「卡頓」（統計 + 恢復時提示）
 # 相機畫面比這個高度小（例如 DroidCam 640x480）就先放大再畫 HUD：直接在小畫面上寫字，
 # 視窗拉大時字跟著被放大變糊，看不清楚
@@ -86,6 +88,7 @@ def parse_args():
     ap.add_argument("--window-geometry", type=parse_geometry, default=None,
                     help="鏡頭視窗大小與位置，例如 1920x1080+1920+0；不影響相機解析度")
     ap.add_argument("--fullscreen", action="store_true", help="鏡頭與操作資訊全螢幕（F 切換）")
+    ap.add_argument("--no-sound", action="store_true", help="不播背景音樂和音效")
     ap.add_argument("--ui", choices=("classic", "dashboard"), default="classic",
                     help="classic 原有 HUD / dashboard 雙螢幕明亮格線介面")
     return ap.parse_args()
@@ -181,6 +184,7 @@ class IsaacLink:
         self.seq = 0
         self.sid = random.randrange(1, 2 ** 31)
         self.telem, self.telem_t = None, -1e9
+        self.gaps = []                              # 遙測中斷超過 1 秒的長度（結束時印統計）
         self._event, self._event_id, self._event_t = None, 0, -1e9
 
     def fire(self, event):
@@ -195,7 +199,8 @@ class IsaacLink:
         clutch = out.clutch and not paused
         msg = proto.make_cmd(self.seq, self.sid, clutch, out.clutch_id, out.hand if clutch else np.zeros(3),
                              None if paused else out.grip, 0.0 if paused else out.cam_orbit, 0.0 if paused else out.cam_zoom,
-                             paused, event, self._event_id, params=params, grasp=None if paused else out.grasp)
+                             paused, event, self._event_id, params=params, grasp=None if paused else out.grasp,
+                             vel=out.arm_vel if clutch and out.arm_rate else None)
         try:
             self.sock.sendto(proto.encode(msg), self.addr)
         except OSError:
@@ -209,11 +214,16 @@ class IsaacLink:
                 break
             msg = proto.decode(data)
             if msg and msg.get("type") == "telem":
-                self.telem, self.telem_t = msg, time.monotonic()
+                now = time.monotonic()
+                if self.telem is not None and now - self.telem_t >= 1.0:
+                    self.gaps.append(now - self.telem_t)
+                    print(f"[UDP] Isaac 遙測中斷 {now - self.telem_t:.1f} 秒後恢復")
+                self.telem, self.telem_t = msg, now
 
     @property
     def connected(self):
-        return time.monotonic() - self.telem_t < 1.0
+        # Isaac 偶爾卡一下（載入材質、視窗重繪）不要馬上顯示斷線；真的斷線 2 秒內就會知道
+        return time.monotonic() - self.telem_t < ISAAC_TIMEOUT_SEC
 
 
 def main():
@@ -247,10 +257,10 @@ def main():
         except RuntimeError as exc:
             if args.ui != "dashboard":
                 raise
-            # 沒有第一幀也保留儀表板；不切換來源、不偽造相機影像。
-            # start() 失敗後不會自行重連，明確提示接妥相機再重啟。
-            cam.last_error = str(exc).split("\n", 1)[0] + "；請接妥相機後重新啟動"
+            # 沒有第一幀也保留儀表板；不切換來源、不偽造相機影像。背景一直重試，接上相機就恢復
+            cam.last_error = str(exc).split("\n", 1)[0] + "；接上相機後會自動連線"
             print(f"[相機] {exc}")
+            cam.start_retry()
     kind = "3d" if (mouse is not None or tracker.has_z) else "2d"
     try:
         cv2.setWindowTitle(WINDOW, f"{WINDOW} - {backend_name}")
@@ -308,15 +318,23 @@ def main():
     tutorial = Tutorial()
     default_cfg = build_config(args)        # 沒套存檔的設定 = 參數面板的「預設值」
 
-    # 開場流程：按 K 校正手部 -> 新手教學 -> 按空白鍵開始遊戲（校正 / 教學都可以跳過）。stage：
-    #   "calib" 等玩家按 K / 校正中，"tutorial" 教學中，"ready" 教學結束、等空白鍵，"play" 遊戲中
-    #   "calib" / "ready" 時手臂不動（跟暫停一樣）
+    # 遊戲流程：按 K 校正手部 -> 新手教學 -> 按空白鍵開始一局（2 分鐘）-> 結果 -> 按空白鍵換下一位（回到校正）。
+    # 校正 / 教學都可以跳過。stage：
+    #   "calib" 等玩家按 K / 校正中，"tutorial" 教學中，"ready" 教學結束、等空白鍵，"play" 一局進行中，
+    #   "result" 這一局結束、顯示結果。"calib" / "ready" / "result" 時手臂不動（跟暫停一樣）
+    # 計時、計分在 Isaac 端（遙測 game.state：practice 練習 / playing 計時中 / finished 結束）
     stage = "play"
     calib = None
+    result = None                           # 這一局的結果（Isaac 遙測 game.result）
+    round_seen, round_t = False, 0.0        # 送出開始之後，Isaac 端回報計時中了沒有（沒有就再送一次）
+    sound = Sound(enabled=not args.no_sound)
+    cues = GameCues()
+    isaac_space = None                      # Isaac 遙測裡的空白鍵次數（Isaac 視窗有焦點時按的空白鍵也算數）
 
     def start_tutorial():
         nonlocal stage
         stage = "tutorial"
+        link.fire(proto.EVENT_RESET_GAME)   # 物體歸位、練習模式（遊戲中按 T 重看教學時停掉計時）
         tutorial.start(link.telem if link.connected else None)
         print("[教學] 開始新手教學（點「跳過教學」或按 T 跳過）")
 
@@ -340,17 +358,43 @@ def main():
         print(f"[教學] {reason}，按空白鍵開始遊戲")
 
     def start_game():
-        """物體放回原位、分數歸零，正式開始（教學時的分數不算）"""
-        nonlocal stage, paused
-        stage, paused = "play", False
-        link.fire(proto.EVENT_RESET_GAME)
-        print("[遊戲] 開始")
+        """物體放回原位、分數歸零，開始一局（教學時的分數不算）"""
+        nonlocal stage, paused, result, round_seen, round_t
+        stage, paused, result = "play", False, None
+        round_seen, round_t = False, time.monotonic()
+        link.fire(proto.EVENT_START_GAME)
+        print("[遊戲] 開始一局")
 
-    if mouse is None:                       # 滑鼠模式的手是假的，不校正（校正結果會存檔，蓋掉真的手量出來的值）
-        stage = "calib"
-        print("[校正] 按 K 開始手部校正（點「跳過校正」跳過）")
-    else:
-        start_tutorial()
+    def first_stage():
+        """第一位 / 下一位玩家從校正開始；滑鼠模式的手是假的，不校正（校正結果會存檔，蓋掉真的手量出來的值）"""
+        nonlocal stage, calib
+        calib = None
+        tutorial.stop()
+        if mouse is None:
+            stage = "calib"
+            link.fire(proto.EVENT_RESET_GAME)
+            print("[校正] 按 K 開始手部校正（點「跳過校正」跳過）")
+        else:
+            start_tutorial()
+
+    def calib_in_zone(w, h):
+        """校正時右手掌心在右邊圓圈裡（跟教學 / 遊戲的「右手放這裡」同一個圓圈）；
+        量測中圓圈放寬一點，手稍微晃一下不會被判成離開"""
+        r = mapper.right
+        if not r.present or r.palm_px is None:
+            return False
+        center, radius = mapper.home_px("right", w, h)
+        return bool(np.linalg.norm(r.palm_px - center) <= radius * (1.0 if calib.waiting else 1.35))
+
+    def next_player():
+        """結果畫面按「重新開始」：換下一位玩家，從校正重新走一次"""
+        nonlocal result
+        result = None
+        mapper.reset_clutch()
+        print("[遊戲] 換下一位玩家")
+        first_stage()
+
+    first_stage()
 
     try:
         while True:
@@ -389,7 +433,7 @@ def main():
                 h, w = frame.shape[:2]
                 out = mapper.update(hands, w, h, now)
                 if calib is not None:
-                    calib.update(mapper.right_hand, now)
+                    calib.update(mapper.right_hand, now, calib_in_zone(w, h))
                     if calib.done:
                         print(f"[校正] {calib.message}")
                         for line in calib.report:
@@ -401,8 +445,6 @@ def main():
                         calib = None
                         if stage == "calib":
                             start_tutorial()
-                if out.event == "home" and not paused:
-                    link.fire(proto.EVENT_HOME)
                 if prev_clutch and not out.clutch:
                     r = mapper.right
                     if cfg.clutch_mode == "one_hand":
@@ -445,17 +487,45 @@ def main():
                     end_tutorial("跳過")
                 elif action == ("game", "start") and stage == "ready":
                     start_game()
+                elif action == ("game", "next") and stage == "result":
+                    next_player()
             clicks.clear()
 
             if new_frame or now - last_send_t >= SEND_PERIOD:
-                link.send(out, paused or calib is not None or stage in ("calib", "ready"), tuning.isaac_params())
+                link.send(out, paused or calib is not None or stage in ("calib", "ready", "result"),
+                          tuning.isaac_params())
                 last_send_t = now
             link.poll()
 
+            telem = link.telem if link.connected else None
+            game = (telem or {}).get("game") or {}
+            space = (telem or {}).get("space")
+            if space is not None:
+                if isaac_space is not None and space > isaac_space:
+                    click_keys.append(ord(" "))             # 在 Isaac 視窗按的空白鍵：當成在這裡按
+                    print("[按鍵] Isaac 視窗按了空白鍵")
+                isaac_space = space
+            if stage == "play":
+                if game.get("state") == "playing":
+                    round_seen = True
+                elif not round_seen and link.connected and now - round_t > 1.5:   # 開始的指令掉了：再送一次
+                    round_t = now
+                    link.fire(proto.EVENT_START_GAME)
+                if round_seen and game.get("state") == "finished":
+                    stage, result = "result", game.get("result")
+                    mapper.reset_clutch()
+                    r = result or {}
+                    print(f"[遊戲] 結束（{'全部放進籃子' if r.get('reason') == 'all' else '時間到'}）："
+                          f"{r.get('score', 0)} / {r.get('total', 0)}，用了 {r.get('time_used', 0):.1f} 秒")
+            for cue in cues.update(telem):
+                sound.play(cue)
+            sound.music(stage != "result")         # 校正、教學、等開始、一局中都有背景音樂；結果畫面只放結束音效
+
             if new_frame:
                 fps_n += 1
+                left_cam = (out.cam_orbit, out.cam_zoom, mapper.left.present and mapper.left.mode == LEFT_CAMERA)
                 if calib is None and tutorial.update(out.clutch, link.telem if link.connected else None, now,
-                                                     out.too_far):
+                                                     out.too_far, left_cam):
                     end_tutorial("完成")
             if now - fps_t >= 0.5:
                 fps, fps_t, fps_n = fps_n / (now - fps_t), now, 0
@@ -478,14 +548,11 @@ def main():
                     "camera_error": ((cam.last_error or ("相機畫面中斷，等待重新連線" if camera_stale else None))
                                      if cam is not None else None),
                     "camera_stale": camera_stale,
-                    "calib": None if calib is None else {"progress": calib.progress(now),
-                                                         "instruction": calib.instruction,
-                                                         "warning": calib.warning,
-                                                         "waiting": calib.waiting,
-                                                         "total": len(calib.STEPS)},
+                    "calib": None if calib is None else calib.view(now),
                     "rec": recorder.elapsed(now) if recorder.active else None,
                     "tutorial": tutorial.view(),
                     "stage": stage,
+                    "result": result,
                     "mode": tuning.mode,
                     "params": tuning.rows(cfg, link.telem if link.connected else None, default_cfg)
                     if tuning.mode == MODE_PRO else None,
@@ -519,6 +586,8 @@ def main():
                 break
             if key == ord(" ") and stage == "ready":
                 start_game()
+            elif key == ord(" ") and stage == "result":
+                next_player()
             elif key == ord(" "):
                 paused = not paused
                 print("[狀態] 暫停" if paused else "[狀態] 繼續")
@@ -526,7 +595,10 @@ def main():
                 link.fire(proto.EVENT_HOME)
                 mapper.home()
             elif key == ord("r"):
-                link.fire(proto.EVENT_RESET_GAME)
+                if stage == "play":
+                    start_game()                    # 同一位玩家重玩這一局
+                elif stage != "result":
+                    link.fire(proto.EVENT_RESET_GAME)
             elif key == ord("c"):
                 link.fire(proto.EVENT_RESET_CAMERA)
             elif key == ord("o"):
@@ -572,6 +644,7 @@ def main():
     finally:
         # 離開前送幾個「放開離合」封包，讓手臂馬上停（夾爪維持原狀，不會把東西摔掉）
         recorder.stop()
+        sound.close()
         if cam is not None:
             g = np.array(stall_gaps) if stall_gaps else np.zeros(0)
             used = time.monotonic() - session_t0
@@ -579,6 +652,8 @@ def main():
                   f">{CAMERA_STALE_SEC}s（放開離合）{int((g > CAMERA_STALE_SEC).sum())} 次"
                   + (f"，最長 {g.max():.1f} 秒，卡住時間共 {g.sum() / max(used, 1e-6) * 100:.0f}%" if len(g) else "")
                   + ("　→ 常卡的話跑 python camera_check.py 找原因" if (g > 0.6).sum() >= 3 else ""))
+        if link.gaps:
+            print(f"[UDP] Isaac 遙測中斷 {len(link.gaps)} 次，最長 {max(link.gaps):.1f} 秒")
         mapper.reset_clutch()
         stop = ControlOutput(clutch=False, clutch_id=mapper.clutch_id)
         for _ in range(3):

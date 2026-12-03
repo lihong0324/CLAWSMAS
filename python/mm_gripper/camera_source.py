@@ -12,6 +12,7 @@
 #
 # 背景執行緒一直讀最新的一幀、舊的丟掉：OpenCV 讀網路串流會在內部排隊，
 # 主迴圈處理慢一點延遲就會越積越多（手勢遊戲最怕延遲），所以永遠只拿最新那張。
+# 讀不到畫面超過 RECONNECT_SEC 秒就重開相機（USB 拔插後 /dev/videoN 可能換號，usb / auto 會重新找）。
 # ============================================================
 
 import os
@@ -20,6 +21,10 @@ import threading
 import time
 import urllib.request
 from collections import deque
+
+# OpenCV 的 V4L2 讀一幀最多等這麼多秒（預設 10 秒：USB 相機卡住時整整 10 秒沒畫面才知道）。
+# 要在第一次開 V4L2 相機之前設定；V4L2 不吃 CAP_PROP_READ_TIMEOUT_MSEC
+os.environ.setdefault("OPENCV_VIDEOIO_V4L_SELECT_TIMEOUT", "2")
 
 import cv2
 import numpy as np
@@ -81,7 +86,10 @@ class CameraSource:
     """reader：opencv = cv2.VideoCapture（預設）；mjpeg = 自己讀 HTTP MJPEG、只解碼最新一張
     （只對 http 串流有效；OpenCV 底層的 FFmpeg 讀網路串流有時會囤積 / 卡住，這個讀法比較直接）"""
 
+    RECONNECT_SEC = 1.0         # 連續這麼久讀不到畫面就重開相機
+
     def __init__(self, source, width=1280, height=720, fps=30, reader="opencv"):
+        self.spec = source                        # 原本的 --source（usb / auto 重開時重新找裝置）
         self.source = resolve_source(source)
         self.reader = reader if str(self.source).startswith("http") else "opencv"
         self.width, self.height, self.fps = width, height, fps
@@ -129,6 +137,25 @@ class CameraSource:
         print(f"[相機] {self.source} 已連線，解析度 {w}x{h}（讀取方式 {self.reader}）")
         return self
 
+    def start_retry(self):
+        """start() 失敗時用：背景一直重試，相機接上就有畫面（不用重開程式）"""
+        if self._running:
+            return self
+        self._running = True
+        self._thread = threading.Thread(target=self._loop_mjpeg if self.reader == "mjpeg" else self._loop,
+                                        daemon=True)
+        self._thread.start()
+        return self
+
+    def _reopen(self):
+        if self._cap is not None:
+            self._cap.release()
+        time.sleep(0.5)
+        if str(self.spec).strip().lower() in ("auto", "usb", "logi", "webcam") \
+                and str(self.source).startswith("/dev/video"):
+            self.source = find_usb_webcam() or self.source    # 拔插後 /dev/videoN 可能換了
+        self._cap = self._open()
+
     def _publish(self, frame):
         self.last_error = None
         self.arrivals.append(time.monotonic())
@@ -171,21 +198,26 @@ class CameraSource:
                 time.sleep(0.5)
 
     def _loop(self):
-        fails = 0
+        fail_t0, tries = None, 0
         while self._running:
-            ok, frame = self._cap.read()
+            cap = self._cap
+            ok, frame = cap.read() if cap is not None and cap.isOpened() else (False, None)
             if not ok or frame is None:
-                fails += 1
-                if fails % 30 == 0:
-                    # 網路斷線 / 手機螢幕關掉：重開一次串流
+                now = time.monotonic()
+                fail_t0 = now if fail_t0 is None else fail_t0
+                if now - fail_t0 >= self.RECONNECT_SEC:
+                    # USB 拔插 / 網路斷線 / 手機螢幕關掉：重開相機（一直重試，接回去就恢復）
+                    tries += 1
                     self.last_error = "相機讀取失敗，重新連線中..."
-                    print(f"[相機] {self.last_error}")
-                    self._cap.release()
-                    time.sleep(0.5)
-                    self._cap = self._open()
-                time.sleep(0.01)
+                    if tries == 1 or tries % 10 == 0:
+                        print(f"[相機] {self.last_error}（第 {tries} 次，{self.source}）")
+                    self._reopen()
+                    fail_t0 = time.monotonic()
+                time.sleep(0.02)
                 continue
-            fails = 0
+            if tries:
+                print(f"[相機] 重新連線成功（{self.source}）")
+            fail_t0, tries = None, 0
             self._publish(frame)
 
     def read(self):

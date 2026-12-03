@@ -50,14 +50,16 @@ def test_camera_fit_preserves_full_source_and_inverse_mapping(scene, width, heig
     result = hud.draw(frame, mapper, out, {"isaac_ok": True})
     assert result.shape == (1080, 1920, 3)
     x0, y0, x1, y1 = hud.camera_rect
-    assert 0 <= x0 < x1 <= 1320
-    assert 88 <= y0 < y1 <= 1080
+    assert 0 <= x0 < x1 <= hud.CAMERA_WIDTH
+    assert 88 <= y0 < y1 <= hud.VIDEO_BOTTOM                       # 下面是遊戲狀態列
+    if width / height == 16 / 9:                                   # 16:9 鏡頭剛好填滿，沒有黑邊
+        assert (x0, y0, x1, y1) == (0, 88, hud.CAMERA_WIDTH, hud.VIDEO_BOTTOM)
     assert (x1 - x0) / (y1 - y0) == pytest.approx(width / height, abs=0.003)
     assert hud.camera_point(x0, y0) == (0, 0)
     assert hud.camera_point((x0 + x1) / 2, (y0 + y1) / 2) == pytest.approx((width / 2, height / 2))
     assert np.array_equal(result[y0 + 5, x0 + 5], frame[0, 0])
     assert np.array_equal(result[y1 - 6, x1 - 6], frame[-1, -1])
-    for point in ((x0 - 1, y0), (x1, y1 - 1), (100, 44), (1500, 500)):
+    for point in ((x0 - 1, y0), (x1, y1 - 1), (100, 44), (1600, 500), (100, 1000)):   # 標題列 / 右欄 / 狀態列
         assert hud.camera_point(*point) is None
 
 
@@ -121,6 +123,13 @@ def test_stale_camera_never_claims_live_tracking_or_following(scene):
 def test_pause_calibration_tutorial_recording_and_errors_stay_visible(scene):
     hud, mapper, out = scene
     labels = _capture_text(hud)
+    original = hud.video_text.put                   # 校正的圓圈 / 回饋畫在鏡頭畫面上
+
+    def capture_video(image, text, *args, **kwargs):
+        labels.append(text)
+        return original(image, text, *args, **kwargs)
+
+    hud.video_text.put = capture_video
     info = {"isaac_ok": False, "paused": True, "camera_error": "無法讀取相機",
             "rec": 65, "calib": {"progress": (0, "prep", 0.5), "total": 2,
                                    "instruction": "右手張開", "warning": "請伸直手指"},
@@ -128,7 +137,14 @@ def test_pause_calibration_tutorial_recording_and_errors_stay_visible(scene):
                          "hint": "將右手放進右側圓圈", "done": False}}
     hud.draw(np.zeros((480, 640, 3), np.uint8), mapper, out, info)
     text = "\n".join(labels)
-    for expected in ("暫停中", "無法讀取相機", "右手張開", "請伸直手指", "放入圓圈", "錄影 1:05"):
+    for expected in ("暫停中", "無法讀取相機", "右手張開", "放入圓圈", "錄影 1:05"):
+        assert expected in text
+    labels.clear()                                  # 相機正常時：校正的圓圈上有手勢、進度和重來的原因
+    calib = dict(info["calib"], waiting=False, pose="open", pose_text="手張開", pose_ok=False,
+                 step_progress=0.5, remaining=2.0)
+    hud.draw(np.zeros((480, 640, 3), np.uint8), mapper, out, dict(info, camera_error=None, calib=calib))
+    text = "\n".join(labels)
+    for expected in ("1 / 2　手張開", "手指再張開一點", "請伸直手指", "跳過校正（K）"):
         assert expected in text
 
 
@@ -184,3 +200,22 @@ def test_pro_retains_gripper_arm_depth_and_connected_minimap(scene):
     labels.clear()
     hud.draw(frame, mapper, out, dict(info, mode="play"))
     assert not {"夾爪", "手臂速度", "俯視"}.intersection(labels)
+
+
+def test_middle_finger_warning_in_center_of_camera(scene):
+    hud, mapper, out = scene
+    labels = []
+    original = hud.text.put
+
+    def capture(image, text, org, *args, **kwargs):
+        labels.append((text, org))
+        return original(image, text, org, *args, **kwargs)
+
+    hud.text.put = capture
+    hud.draw(np.zeros((720, 1280, 3), np.uint8), mapper, out, {"isaac_ok": True})
+    assert "請勿對著螢幕比中指" not in [t for t, _ in labels]
+    labels.clear()
+    hud.draw(np.zeros((720, 1280, 3), np.uint8), mapper, gl.ControlOutput(rude=True), {"isaac_ok": True})
+    org = dict(labels)["請勿對著螢幕比中指"]
+    x0, y0, x1, y1 = hud.camera_rect
+    assert org == ((x0 + x1) // 2, (y0 + y1) // 2)

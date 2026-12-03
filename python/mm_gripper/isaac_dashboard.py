@@ -35,11 +35,30 @@ class DashboardState:
     objects: tuple
     openness_percent: int | None
     mode_text: str
+    game_state: str = "off"            # practice / playing / finished / off（見 game_rules）
+    time_left: float = 0.0
+    scored: tuple = ()                 # 在籃子裡的物體（顯示名稱）
+    result: dict | None = None
 
     @property
     def placed_text(self):
-        # Every successful placement respawns an object; there is no finite total.
-        return f"累計放入 {self.score} 件"
+        # Objects stay in the basket once placed, so the score is out of a fixed total.
+        return f"已放入 {self.score} / {len(self.objects)} 件"
+
+    @property
+    def clock_label(self):
+        return {"playing": "剩餘時間", "finished": "本局結束"}.get(self.game_state, "練習中")
+
+    @property
+    def clock_text(self):
+        if self.game_state not in ("playing", "finished"):
+            return "—"
+        left = int(math.ceil(max(self.time_left, 0.0)))
+        return f"{left // 60}:{left % 60:02d}"
+
+    @property
+    def urgent(self):
+        return self.game_state == "playing" and self.time_left <= 10
 
     @property
     def gripper_text(self):
@@ -75,12 +94,16 @@ def dashboard_state(shared_globals, measured):
     state = shared_globals.get("my", {})
     game = state.get("game", {})
     openness = gripper_openness(measured)
-    objects = tuple(ObjectChip(OBJECT_NAMES.get(obj["name"], obj["name"]), tuple(obj["color"]))
-                    for obj in shared_globals.get("MY_OBJECTS", ()))
+    raw = shared_globals.get("MY_OBJECTS", ())
+    objects = tuple(ObjectChip(OBJECT_NAMES.get(obj["name"], obj["name"]), tuple(obj["color"])) for obj in raw)
+    scored = tuple(objects[i].name for i in sorted(game.get("scored", ())) if 0 <= i < len(objects))
     return DashboardState(
         score=int(game.get("score", 0)), objects=objects,
         openness_percent=None if openness is None else int(openness * 100 + .5),
         mode_text="已暫停" if state.get("cmd", {}).get("paused") else "遊玩模式",
+        game_state=game.get("state", "off"),
+        time_left=float(game.get("duration", 0.0)) - float(game.get("elapsed", 0.0)),
+        scored=scored, result=game.get("result"),
     )
 
 
@@ -100,17 +123,21 @@ class DashboardLayout:
 
 
 def dashboard_layout(width, height):
-    """Fit a complete 16:9 camera image between the reference's two chrome rows."""
+    """The 16:9 camera image fills the whole window; header and footer rows lie on top of it.
+
+    Fitting it between the rows instead left wide blank side margins (1557 × 876 on a
+    1920 × 1080 screen). The rows only hide sky at the top and floor at the bottom.
+    """
     width, height = max(1.0, float(width)), max(1.0, float(height))
     scale = min(width / 1920, height / 1080)
     line = min(2.0, height / 540)
     header, footer = height * 88 / 1080, height * 112 / 1080
     scene = height - header - footer - 2 * line
-    viewport_width = min(width, scene * 16 / 9)
+    viewport_width = min(width, height * 16 / 9)
     viewport_height = viewport_width * 9 / 16
     return DashboardLayout(width, height, scale, line, header, footer, scene,
                            viewport_width, viewport_height,
-                           (width - viewport_width) / 2, (scene - viewport_height) / 2)
+                           (width - viewport_width) / 2, (height - viewport_height) / 2)
 
 
 def _ui_color(rgb):
@@ -140,6 +167,7 @@ class IsaacDashboard:
         self._previous_hide_ui = self._settings.get_as_bool("/app/window/hideUi")
         self._labels = {}
         self._segments = []
+        self._result_box = None
         self._last_update = 0.0
         self._size = None
         self._state = dashboard_state(shared_globals, {})
@@ -184,27 +212,28 @@ class IsaacDashboard:
             with self._window.frame:
                 with ui.ZStack():
                     ui.Rectangle(style={"background_color": PAPER})
+                    # The live scene fills the window; the chrome rows are drawn on top of it.
+                    with ui.VStack(spacing=0):
+                        self._top_pad = ui.Spacer(height=0)
+                        with ui.HStack(spacing=0):
+                            self._left_pad = ui.Spacer(width=0)
+                            self._viewport_frame = ui.Frame()
+                            with self._viewport_frame:
+                                self._viewport = ViewportWidget(
+                                    usd_context_name="",
+                                    camera_path=shared_globals.get("MY_GAME_CAMERA_PATH", "/World/game"),
+                                    resolution=(1280, 720),
+                                )
+                                self._viewport.fill_frame = False
+                                self._viewport.expand_viewport = False
+                            self._right_pad = ui.Spacer(width=0)
+                        self._bottom_pad = ui.Spacer(height=0)
                     with ui.VStack(spacing=0):
                         self._header = ui.Frame(height=self._layout.header_height)
                         self._header.set_build_fn(self._build_header)
                         self._top_rule = ui.Rectangle(height=2, style={"background_color": INK})
-                        with ui.ZStack():
-                            ui.Rectangle(style={"background_color": PAPER})
-                            with ui.VStack(spacing=0):
-                                self._top_pad = ui.Spacer(height=0)
-                                with ui.HStack(spacing=0):
-                                    self._left_pad = ui.Spacer(width=0)
-                                    self._viewport_frame = ui.Frame()
-                                    with self._viewport_frame:
-                                        self._viewport = ViewportWidget(
-                                            usd_context_name="",
-                                            camera_path=shared_globals.get("MY_GAME_CAMERA_PATH", "/World/game"),
-                                            resolution=(1280, 720),
-                                        )
-                                        self._viewport.fill_frame = False
-                                        self._viewport.expand_viewport = False
-                                    self._right_pad = ui.Spacer(width=0)
-                                self._bottom_pad = ui.Spacer(height=0)
+                        self._middle = ui.Frame()
+                        self._middle.set_build_fn(self._build_result)
                         self._bottom_rule = ui.Rectangle(height=2, style={"background_color": INK})
                         self._footer = ui.Frame(height=self._layout.footer_height)
                         self._footer.set_build_fn(self._build_footer)
@@ -222,6 +251,11 @@ class IsaacDashboard:
 
     def _build_header(self):
         ui, s = self._ui, self._layout.scale
+        with ui.ZStack():
+            ui.Rectangle(style={"background_color": PAPER})
+            self._build_header_row(ui, s)
+
+    def _build_header_row(self, ui, s):
         with ui.HStack(spacing=0):
             with ui.HStack(width=244 * s, spacing=16 * s):
                 ui.Spacer(width=16 * s)
@@ -246,24 +280,38 @@ class IsaacDashboard:
                 self._label("Isaac Sim", 20)
             self._rule()
             ui.Spacer()
-            with ui.ZStack(width=264 * s):
+            self._rule()
+            with ui.HStack(width=300 * s, spacing=16 * s):
+                ui.Spacer(width=16 * s)
+                with ui.VStack(width=110 * s):
+                    ui.Spacer()
+                    self._labels["clock_label"] = self._label(self._state.clock_label, 18, RED_TEXT, height=26 * s)
+                    ui.Spacer()
+                self._labels["clock"] = self._label(self._state.clock_text, 52,
+                                                    RED if self._state.urgent else INK)
+            with ui.ZStack(width=300 * s):
                 ui.Rectangle(style={"background_color": INK})
                 with ui.HStack(spacing=20 * s):
                     ui.Spacer(width=20 * s)
                     self._label("分數", 20, PAPER, width=48 * s)
-                    self._labels["score"] = self._label(str(self._state.score), 56, PAPER)
+                    self._labels["score"] = self._label(self._score_text(), 56, PAPER)
                     ui.Spacer(width=20 * s)
 
     def _build_footer(self):
         ui, s = self._ui, self._layout.scale
         self._segments = []
+        with ui.ZStack():
+            ui.Rectangle(style={"background_color": PAPER})
+            self._build_footer_row(ui, s)
+
+    def _build_footer_row(self, ui, s):
         with ui.HStack(spacing=0):
             with ui.HStack(width=ui.Fraction(1.1), spacing=0):
                 ui.Spacer(width=32 * s)
                 with ui.VStack(spacing=4 * s):
                     ui.Spacer()
                     self._label("任務目標", 16, RED_TEXT, height=24 * s)
-                    self._label("把物體放進籃子", 28, height=40 * s)
+                    self._label("2 分鐘內把禮物全部夾進籃子", 26, height=40 * s)
                     ui.Spacer()
                 ui.Spacer(width=32 * s)
             self._rule()
@@ -281,7 +329,8 @@ class IsaacDashboard:
                                     ui.Rectangle(height=22 * s, style={"background_color": _ui_color(obj.color),
                                                                  "border_color": INK, "border_width": 2 * s})
                                     ui.Spacer()
-                                self._label(obj.name, 24)
+                                done = obj.name in self._state.scored
+                                self._label(obj.name + (" ✓" if done else ""), 24, INK if done else MUTED)
                     ui.Spacer()
                 ui.Spacer(width=32 * s)
             self._rule()
@@ -303,6 +352,39 @@ class IsaacDashboard:
                             ui.Spacer()
                     ui.Spacer()
                 ui.Spacer(width=32 * s)
+
+    def _build_result(self):
+        """Centered result card over the scene once a round has finished."""
+        ui, s = self._ui, self._layout.scale
+        result = self._state.result if self._state.game_state == "finished" else None
+        if not result:
+            ui.Spacer()
+            return
+        score, total = int(result.get("score", 0)), int(result.get("total", 0)) or len(self._state.objects)
+        all_in = result.get("reason") == "all"
+        with ui.VStack():
+            ui.Spacer()
+            with ui.HStack(height=380 * s):
+                ui.Spacer()
+                with ui.ZStack(width=760 * s):
+                    ui.Rectangle(style={"background_color": PAPER, "border_color": INK, "border_width": 3 * s})
+                    with ui.VStack(spacing=10 * s):
+                        ui.Rectangle(height=10 * s, style={"background_color": RED})
+                        ui.Spacer(height=14 * s)
+                        center = ui.Alignment.CENTER
+                        self._label("全部完成！" if all_in else "時間到！", 56, alignment=center, height=70 * s)
+                        self._label("★" * score + "☆" * max(total - score, 0), 60, RED, alignment=center,
+                                    height=76 * s)
+                        self._label(f"放進籃子 {score} / {total} 個禮物", 32, alignment=center, height=44 * s)
+                        self._label(f"只用了 {float(result.get('time_used', 0)):.1f} 秒" if all_in else
+                                    "看前置鏡頭螢幕，按空白鍵換下一位", 22, MUTED, alignment=center, height=32 * s)
+                        ui.Spacer()
+                ui.Spacer()
+            ui.Spacer()
+
+    def _score_text(self):
+        total = len(self._state.objects)
+        return f"{self._state.score}/{total}" if total else str(self._state.score)
 
     def _segment_style(self, index):
         return {"background_color": RED if index < self._state.active_segments else PAPER,
@@ -338,8 +420,12 @@ class IsaacDashboard:
         # band to change the camera projection or crop the gripper.
         unit = max(1, int(min(layout.viewport_width * dpi / 16, layout.viewport_height * dpi / 9)))
         self._viewport.viewport_api.resolution = (unit * 16, unit * 9)
+        # Path tracing dominates the frame time; render below display size and let it upscale.
+        self._viewport.viewport_api.resolution_scale = float(getattr(self, "_shared", {}).get("MY_RENDER_SCALE", 1.0))
         self._header.rebuild()
         self._footer.rebuild()
+        if getattr(self, "_middle", None) is not None:
+            self._middle.rebuild()
 
     def update(self):
         """Refresh labels at 10 Hz; the viewport renders independently every frame."""
@@ -355,14 +441,19 @@ class IsaacDashboard:
             except (RuntimeError, ValueError):
                 # Physics can temporarily lack joint state during stop/restart.
                 pass
-        old_objects = self._state.objects
+        old = self._state
         self._state = dashboard_state(self._shared, measured)
         self._resize()
-        if old_objects != self._state.objects:
+        if (old.objects, old.scored) != (self._state.objects, self._state.scored):
             self._footer.rebuild()
-        values = {"mode": self._state.mode_text, "score": str(self._state.score),
+        if (old.game_state, old.result) != (self._state.game_state, self._state.result):
+            self._middle.rebuild()
+        if old.urgent != self._state.urgent:
+            self._header.rebuild()
+        values = {"mode": self._state.mode_text, "score": self._score_text(),
                   "placed": self._state.placed_text, "percent": self._percent_text(),
-                  "gripper": self._state.gripper_text}
+                  "gripper": self._state.gripper_text, "clock": self._state.clock_text,
+                  "clock_label": self._state.clock_label}
         for key, label in self._labels.items():
             if label.text != values[key]:
                 label.text = values[key]

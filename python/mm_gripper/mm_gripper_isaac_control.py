@@ -13,6 +13,7 @@
 #   - 指令中斷超過 MY_WATCHDOG_SEC -> 手臂停住；夾爪「維持最後姿態」（夾著的東西不會掉）
 #   - 位移用增量累加（握住那一刻只記錄、不移動），再經過速度上限 MY_MAX_SPEED 才送到目標點：
 #     手勢端追蹤跳動 / 封包延遲一次送來一大段，手臂也只會用上限速度平順走過去
+#     搖桿模式的指令另外帶 vel（手臂速度）：每一步照平滑過的速度連續移動，封包之間不會停頓
 #   - 目標點限制在工作空間方塊與可達球內，頂到的那一軸像撞牆一樣停住（手退回來立刻跟上，沒有死區）
 #   - 手臂跟不上（被桌子 / 物體擋住、接近奇異姿態）時該方向停止推進並回報「到達邊界」
 #
@@ -51,6 +52,7 @@ if _my_code_dir() not in sys.path:
     sys.path.insert(0, _my_code_dir())
 import game_rules as rules  # noqa: E402  遊戲 / 夾取的純邏輯（有單元測試）
 rules = importlib.reload(rules)             # Script Editor 重跑時拿到最新版
+import christmas_scene  # noqa: E402  setup 已載入（並 reload）過；小火車動畫要用同一份圖層紀錄
 
 # ------------------------------------------------------------
 # 0. 參數
@@ -66,6 +68,9 @@ MY_FOLLOW_TAU = 0.06          # 目標點追手的時間常數 (s)：再加一�
 MY_MAX_LEAD = 0.12            # 末端離目標超過這麼遠才把目標拉回（保險）
 MY_STALL_LEAD = 0.03          # 末端落後目標超過這麼多 = 跟不上 -> 該方向停止推進、回報「到達邊界」
 MY_HOME_SPEED = 0.25
+# 搖桿模式（指令帶 vel）：照速度連續移動。用 hand 的差分時每收到一個封包才前進一小段，
+# 約 30 Hz 的封包在 60 Hz 的模擬裡看起來一頓一頓的（「不夠絲滑」）
+MY_VEL_SMOOTH_SEC = 0.10      # 速度的平滑時間常數 (s)：起步 / 停下都是柔和的加減速，手抖也被濾掉
 # 靠近減速：張開的指尖離物體 / 桌面 MY_SLOW_FAR 以內、而且還在靠近時，手臂跟手的比例逐漸降到 MY_SLOW_MIN
 # （MY_SLOW_NEAR 以內就是最慢）；往外離開時一律全速。快速撞上物體會穿模，最後對準也比較好對
 MY_SLOW_NEAR = 0.015
@@ -78,13 +83,15 @@ _TABLE_Z = float(MY_TABLE["z"]) if "MY_TABLE" in globals() else 0.12
 # TCP 在三爪指墊接觸點（mm_gripper_setup.py 的 MY_TCP_OFFSET_FROM_HAND），比 Franka 原廠 TCP 低 48 mm；
 # 以 TCP 高度為準的參數都照這個換算過，手臂 / 指尖的實際位置跟原本一樣（原本最低 _TABLE_Z + 0.055、最高 0.70）
 MY_WS_MIN = np.array([0.25, -0.45, _TABLE_Z + 0.007])
-MY_WS_MAX = np.array([0.75, 0.45, 0.652])
+# 最高 0.50（桌面上方 38 cm）：翻過籃子牆、疊三層都夠高。原本 0.652，手臂舉到最高時手腕會被螢幕 1 上方資訊列蓋住
+MY_WS_MAX = np.array([0.75, 0.45, 0.50])
 MY_REACH_CENTER = np.array([0.0, 0.0, 0.333])   # 肩 (fr3_joint2)
 MY_WRIST_OFFSET = np.array([0.0, 0.0, 0.258])   # 腕部中心 - TCP（夾爪朝下）
 MY_REACH_RADIUS = 0.78
 MY_REACH_MIN_RADIUS = 0.34
 MY_LOW_REACH_Z = 0.152
 MY_LOW_REACH_RADIUS = 0.75
+MY_REACH_SLIDE_MIN = 0.3      # 沿可達球面滑動時，推的那一軸至少要走到推的量的這個比例才算數（不然就是正面撞牆）
 
 # ---- IK（同 mm_class）----
 MY_EE_CANDIDATES = (("fr3_hand_tcp", np.zeros(3)), ("fr3_hand", np.array([0.0, 0.0, 0.1514])))
@@ -145,7 +152,7 @@ MY_ASSIST_HANG = -0.028       # 物體頂面至少在 TCP 下方多少（負的 
 MY_ASSIST_TIP_BELOW = 0.002   # 張開的指尖在 TCP 下方多少 (m)
 # 指尖至少要比物體頂面低這麼多才能夾 (m)。原本物體中心在 TCP 下方 20 cm 內都算，夾爪懸在物體上方握拳，
 # 物體就吊在夾爪下面被帶走（懸空夾）
-MY_ASSIST_MIN_OVERLAP = 0.02
+MY_ASSIST_MIN_OVERLAP = 0.012   # 原本 0.02：小朋友常常套得不夠深
 MY_ASSIST_SETTLE_SEC = 0.8    # 夾住後給物體這麼久的時間滑進三指中間
 MY_ASSIST_HELD_TOL = 0.065    # 之後物體離三指中間超過這麼遠 = 沒有真的夾在手指中間 -> 放掉
 # （原本 0.045：偏 5 cm、手半握就抬起來時，物體還沒滑進中間就被放掉。headless 偏 0~6 cm × 半握 / 全握：28/30 -> 30/30）
@@ -158,13 +165,26 @@ MY_ASSIST_LOST = 0.15
 MY_ASSIST_GRIP_LEAD_DEG = 6.0
 # 物體中心離 TCP 正下方軸線的水平距離上限 (m)：夾爪張開時指尖圍成約 15 cm 的圓。
 # 越大越容易夾到（0.11 = 偏 10 cm 也夾得到；0.09 = 要對到 8 cm 以內，稍微有點難度）
-MY_ASSIST_RADIUS = 0.09
+MY_ASSIST_RADIUS = 0.11        # 原本 0.09：再簡單一點，偏 10 cm 也夾得到
+# 偏超過這麼多才夾住時，握拳那一刻直接把物體水平移到三指正中間（高度不變）。headless 掃描：方塊 / 圓柱偏 6.5 cm 以上
+# 手指已經在物體側面，「磁鐵」拉不進來（被手指擋住），一抬起來就掉；移到中間時手指還沒合起來，不會卡到
+MY_ASSIST_SNAP = 0.04
 MY_ASSIST_ABOVE_MAX = 0.078   # 物體中心最多可以比 TCP 高多少 (m)
 MY_ASSIST_HINT_HEIGHT = 0.20  # 指尖在物體頂面上方這個高度內、還不夠低 -> 提示「再往下」
+# 放進籃子輔助：夾著物體在籃子上方（或差一點點，在牆外 MY_DROP_MARGIN 內）張開手，物體落下時水平方向
+# 被輕輕導進籃子內側；還沒對進來之前不會往下掉到牆頂（不會撞到牆邊彈出去）。落地 / 被再夾起來 / 超時就停
+MY_DROP_GUIDE = True
+MY_DROP_MARGIN = 0.05
+MY_DROP_TAU = 0.08            # 水平導向的時間常數 (s)
+MY_DROP_MAX_SPEED = 0.6       # 水平導向最快 (m/s)
+MY_DROP_SEC = 1.5             # 最多導這麼久
 
 # ---- 遊戲 ----
 MY_GAME_ENABLED = True
 MY_GOAL_SETTLE_SEC = 0.5      # 物體在籃子裡靜止多久算得分（歪靠在牆上、疊在別的物體上都算）
+MY_GOAL_LEAVE_SEC = 0.5       # 放進籃子的物體被拿出來多久就不算分（放著的不會重置）
+MY_GAME_DURATION = 120.0      # 一局幾秒（2 分鐘）（手勢端按空白鍵開始；全部放進籃子會提早結束）
+# 籃子內側正上方不管多高都算（3 個疊起來，第三個也算）；牆外都不算，掉下桌子的會被放回桌上
 MY_REST_SPEED = 0.05          # 小於這個速度 (m/s) 算靜止
 MY_HELD_LIFT = 0.02           # 物體離桌面超過這麼高、又在 TCP 附近 = 夾著
 MY_HELD_DIST = 0.18
@@ -189,15 +209,19 @@ MY_MARKER_ROOT = "/World/mm_gripper/markers"
 MY_GAME_CAMERA_PATH = "/World/game"
 MY_ORBIT_CENTER = None                 # None = 桌面中心上方
 MY_ORBIT_AZIM_DEG = float(globals().get("MY_VIEW_AZIM_DEG", 0.0))   # 夾爪方向是照這個視角轉的（mm_gripper_setup.py）
-MY_ORBIT_ELEV_DEG = 15.0               # 接近平視（只稍微往下看）；想看清楚前後可以用左手比食指轉視角
-MY_ORBIT_DIST = 1.6
-MY_ORBIT_DIST_RANGE = (0.8, 3.0)
+MY_ORBIT_ELEV_DEG = 8.0                # 接近平視（只稍微往下看）；想看清楚前後可以用左手比食指轉視角
+# 1.8 m、對準桌面上方 27 cm：螢幕 1 上下資訊列（上 90 px、下 114 px）中間看得到整支手臂（含舉到最高、最後面）
+# 和桌子正面的計分禮物盒。原本 1.35 m、17 cm：手臂舉高時手腕被上方資訊列切掉
+MY_ORBIT_DIST = 1.8
+MY_ORBIT_HEIGHT = 0.27        # 對準點在桌面上方多高（越高場景越往下）
+MY_ORBIT_DIST_RANGE = (0.8, 4.5)   # 左手比 V 拉遠到 4.5 m（聖誕小鎮的房子 / 樹林都放在 4.6 m 外）
 # 左手比食指轉視角：推到底時每秒轉幾度 / 放大縮小多快（專業模式「視角轉動速度」可調，縮放跟著等比例變）。
 # 原本 75°/s、0.9：模擬跟上真實時間之後（isaac_realtime.py）才真的有這麼快，以前實際只有約 0.57 倍，玩起來太快
-MY_ORBIT_SPEED_DEG = 40.0
+# 40°/s 還是太快（一不小心就轉過頭），改 25°/s；縮放照比例一起變慢，平滑時間也加長一點
+MY_ORBIT_SPEED_DEG = 25.0
 MY_ORBIT_INVERT = False
 MY_ZOOM_SPEED = 0.5           # MY_ORBIT_SPEED_DEG = 40 時的縮放速度
-MY_ORBIT_SMOOTH_SEC = 0.12
+MY_ORBIT_SMOOTH_SEC = 0.2
 
 # 手勢端「專業模式」可以即時調整的參數：名稱 -> (全域變數, 下限, 上限)。封包裡的 params 會套用到這些變數，
 # 目前的值隨遙測回報（mm_gripper/tuning.py 是手勢端的對照表）
@@ -211,6 +235,9 @@ MY_TUNABLE = {
 MY_PARAM_DEFAULTS = {_k: float(globals()[_v[0]]) for _k, _v in MY_TUNABLE.items()}
 
 MY_GAME_CAMERA_FOCAL = 18.0
+# 算圖解析度比例：畫面一樣全螢幕，裡面用 0.6 倍解析度算再放大。路徑追蹤是瓶頸（RTX 3060、1920×1080：
+# 每張 65 ms ≈ 15 fps，操作起來一頓一頓的；0.6 倍 28 ms ≈ 36 fps、0.5 倍 24 ms）。物理 + Python 每步才 4 ms
+MY_RENDER_SCALE = 0.6
 MY_USE_GAME_CAMERA = True
 
 # ------------------------------------------------------------
@@ -390,8 +417,22 @@ def _my_reach_limit(p):
     return MY_REACH_RADIUS - t * (MY_REACH_RADIUS - MY_LOW_REACH_RADIUS)
 
 
+def _my_reach_slide(cand, radius):
+    """把 cand 水平地推 / 拉到離肩 radius 的球面上（高度不變）：沿著可達球面滑動。做不到回傳 None"""
+    w = cand + MY_WRIST_OFFSET - MY_REACH_CENTER
+    h2 = radius ** 2 - w[2] ** 2
+    n = np.linalg.norm(w[:2])
+    if h2 <= 0.0 or n < 1e-6:
+        return None
+    w[:2] *= math.sqrt(h2) / n
+    out = MY_REACH_CENTER + w - MY_WRIST_OFFSET
+    return out if np.all((out >= MY_WS_MIN - 1e-9) & (out <= MY_WS_MAX + 1e-9)) else None
+
+
 def _my_move_target(p, delta):
-    """逐軸移動目標點；超出方塊或往可達球外推的那一軸就停住（像撞牆）。回傳 (新位置, 各軸是否被擋)"""
+    """逐軸移動目標點；超出方塊的那一軸就停住（像撞牆）。碰到可達球面（最前面伸太遠 / 最後面太靠近底座）時
+    沿著球面滑過去：手臂在最前面 / 最後面還是能左右移動（原本左右推會讓離肩距離變大 / 變小，那一軸整個被擋住，
+    卡在原地動不了）。往球面正面推（例如最前面再往前推）滑不出多少，一樣算撞牆。回傳 (新位置, 各軸是否被擋)"""
     q = p.copy()
     hit = np.zeros(3, dtype=bool)
     for i in np.argsort(-np.abs(delta)):
@@ -403,9 +444,13 @@ def _my_move_target(p, delta):
             hit[i] = True
         d_new, d_old = _my_reach_dist(cand), _my_reach_dist(q)
         over_new, over_old = d_new - _my_reach_limit(cand), d_old - _my_reach_limit(q)
-        if (over_new > 0 and over_new > over_old) or (d_new < MY_REACH_MIN_RADIUS and d_new < d_old):
-            hit[i] = True
-            continue
+        too_far = over_new > 0 and over_new > over_old
+        too_near = d_new < MY_REACH_MIN_RADIUS and d_new < d_old
+        if too_far or too_near:
+            cand = _my_reach_slide(cand, _my_reach_limit(cand) if too_far else MY_REACH_MIN_RADIUS)
+            if cand is None or (cand[i] - q[i]) * np.sign(delta[i]) < MY_REACH_SLIDE_MIN * abs(delta[i]):
+                hit[i] = True
+                continue
         q = cand
     return q, hit
 
@@ -426,10 +471,12 @@ my = {
     "last_hand": None,             # 上一個封包的 hand（同一次離合內做差分）
     "clutch_id": None,
     "limit": np.zeros(3, dtype=bool),
-    "cmd": {"clutch": False, "clutch_id": 0, "hand": [0.0, 0.0, 0.0], "grip": None,
+    "vel": np.zeros(3),            # 搖桿模式：平滑過的手臂速度（世界座標 m/s）
+    "drop": None,                  # 放進籃子輔助：(物體索引, 已經導了幾秒) 或 None
+    "cmd": {"clutch": False, "clutch_id": 0, "hand": [0.0, 0.0, 0.0], "vel": None, "grip": None,
             "cam_orbit": 0.0, "cam_zoom": 0.0, "paused": False},
-    "cmd_t": -1e9, "cmd_count": 0, "peer": None, "sid": None, "last_event_id": None,
-    "homing": False, "enabled": True, "telem_t": 0.0,
+    "cmd_t": -1e9, "step_wall": 0.0, "scene_t": 0.0, "cmd_count": 0, "peer": None, "sid": None, "last_event_id": None,
+    "homing": False, "enabled": True, "telem_t": 0.0, "space_presses": 0,
     # 夾爪：手勢給的 (t2, t3)，以及目前送出去的關節目標（度，經過速度限制）
     "grip_cmd": {j: np.zeros(2) for j in MY_JAW_JOINTS},
     "grasp_cmd": None,             # 手勢端送的 grasp（手握多緊，不套夾爪曲線）；None = 舊版手勢端，用 grip_cmd 判斷
@@ -440,8 +487,8 @@ my = {
     "attached": None, "grab_ready": None, "grab_above": None, "assist_block": False, "attach_age": 0.0,
     "slow": 1.0,                   # 靠近減速：這一步手臂跟手的比例（1 = 沒有減速）
     "attach_z": 0.0,
-    "game": {"state": "off", "score": 0, "elapsed": 0.0, "started": False, "held": None,
-             "settle": {}, "fallen": {}},
+    # 一局遊戲：state / duration / elapsed / scored / timers / result 見 game_rules.new_game；score = len(scored)
+    "game": dict(rules.new_game(), state="off", score=0, held=None, fallen={}),
 }
 _my_rng = np.random.default_rng()
 
@@ -516,7 +563,7 @@ def _my_orbit_center():
     if MY_ORBIT_CENTER is not None:
         return np.asarray(MY_ORBIT_CENTER, float)
     c = (MY_TABLE["min"] + MY_TABLE["max"]) / 2.0
-    return np.array([c[0], c[1], _TABLE_Z + 0.12])
+    return np.array([c[0], c[1], _TABLE_Z + MY_ORBIT_HEIGHT])
 
 
 my_cam = {"azim": MY_ORBIT_AZIM_DEG, "elev": MY_ORBIT_ELEV_DEG, "dist": MY_ORBIT_DIST,
@@ -561,6 +608,7 @@ def _my_build_game_camera():
             vp = get_active_viewport()
             if vp is not None:
                 vp.camera_path = MY_GAME_CAMERA_PATH
+                vp.resolution_scale = MY_RENDER_SCALE
         except Exception as e:
             print(f"[MY] 切換 Viewport 相機失敗（{e}），可從 Viewport 左上的相機選單手動選 game")
 
@@ -673,6 +721,57 @@ def _my_detach(reason=""):
     print(f"[MY] 放下 {MY_OBJECTS[att[0]]['name']}" + (f"（{reason}）" if reason else ""))
 
 
+def _my_drop_limits(i):
+    """物體 i 的中心要在籃子中心 ± 這麼多以內才整個在籃子裡"""
+    return max(MY_GOAL["half"] - rules.footprint_radius(MY_OBJECTS[i]), 0.015)
+
+
+def _my_start_drop_guide(i):
+    """張開手放下物體：在籃子上方（或牆外 MY_DROP_MARGIN 內、而且比牆高）就開始導進籃子"""
+    if not MY_DROP_GUIDE:
+        return
+    pos, quat = my_objects_view.get_world_poses(indices=np.array([i]))
+    p, q = np.asarray(pos, dtype=float).reshape(3), np.asarray(quat, dtype=float).reshape(4)
+    off = np.abs(p[:2] - MY_GOAL["center"])
+    if np.any(off > MY_GOAL["half"] + MY_GOAL["wall"] + MY_DROP_MARGIN):
+        return
+    bottom = 2 * p[2] - _my_object_top(i, p, q)
+    if np.any(off > MY_GOAL["half"]) and bottom < _TABLE_Z + MY_GOAL["height"]:
+        return                                              # 在牆外、又比牆低：導進去會撞牆
+    my["drop"] = (i, 0.0)
+    print(f"[MY] 放進籃子輔助：{MY_OBJECTS[i]['name']}")
+
+
+def _my_drop_guide_step(dt):
+    """物體落下時水平方向拉到籃子內側；還沒對進來之前停在牆頂上方，不會撞到牆邊彈出去"""
+    d = my["drop"]
+    if d is None:
+        return
+    i, age = d[0], d[1] + dt
+    if age > MY_DROP_SEC or (my["attached"] is not None and my["attached"][0] == i):
+        my["drop"] = None
+        return
+    pos, quat = my_objects_view.get_world_poses(indices=np.array([i]))
+    p, q = np.asarray(pos, dtype=float).reshape(3), np.asarray(quat, dtype=float).reshape(4)
+    v = np.asarray(my_objects_view.get_velocities(indices=np.array([i])), dtype=float).reshape(6)
+    lim = _my_drop_limits(i)
+    c = MY_GOAL["center"]
+    err = c + np.clip(p[:2] - c, -lim, lim) - p[:2]
+    bottom = 2 * p[2] - _my_object_top(i, p, q)
+    if bottom < _TABLE_Z + 0.01:                            # 落到籃子底 / 桌面了
+        my["drop"] = None
+        return
+    v_xy = err / MY_DROP_TAU
+    n = np.linalg.norm(v_xy)
+    if n > MY_DROP_MAX_SPEED:
+        v_xy *= MY_DROP_MAX_SPEED / n
+    v[:2] = v_xy
+    if np.linalg.norm(err) > 0.005 and bottom < _TABLE_Z + MY_GOAL["height"] + 0.015:
+        v[2] = max(v[2], 0.0) + 9.81 * dt                  # 還沒對進來：停在牆頂上方等水平對好
+    my_objects_view.set_velocities(v[None], indices=np.array([i]))
+    my["drop"] = (i, age)
+
+
 def _my_object_top(i, p, quat):
     """物體頂面的高度（世界 z）：照目前的姿態算，倒下來也對"""
     half = np.asarray(MY_OBJECTS[i]["size"], dtype=float) / 2.0
@@ -711,6 +810,11 @@ def _my_grasp_assist(dt, tcp, rot):
         my["grab_above"] = above if best is None else None
         if best is None or close < MY_ASSIST_CLOSE or my["assist_block"]:
             return
+        if best_h > MY_ASSIST_SNAP:
+            pos[best][:2] = tcp[:2]
+            my_objects_view.set_world_poses(positions=pos[best][None], orientations=quat[best][None],
+                                            indices=np.array([best]))
+            my_objects_view.set_velocities(np.zeros((1, 6)), indices=np.array([best]))
         R = _my_quat_to_rotmat(rot)
         my["attached"] = (best, R.T @ (pos[best] - tcp), _my_quat_mul(_my_quat_conj(rot), quat[best]), tcp.copy())
         my["grab_ready"], my["grab_above"], my["attach_age"], my["attach_z"] = None, None, 0.0, float(tcp[2])
@@ -718,6 +822,7 @@ def _my_grasp_assist(dt, tcp, rot):
         return
     if close < release:                                    # 張開到 80% 才放下
         _my_detach("夾爪張開")
+        _my_start_drop_guide(att[0])
         return
     i, rel_p, rel_q, last_tcp = att
     my["attach_age"] += dt
@@ -761,6 +866,8 @@ def _my_object_states():
 def _my_place_object(i, xy):
     if my["attached"] is not None and my["attached"][0] == i:
         _my_detach("物體重新放置")
+    if my["drop"] is not None and my["drop"][0] == i:
+        my["drop"] = None
     o = MY_OBJECTS[i]
     pos, rot = my_objects_view.get_world_poses()
     pos = np.asarray(pos, dtype=float).reshape(-1, 3)
@@ -771,8 +878,8 @@ def _my_place_object(i, xy):
     my_objects_view.set_velocities(np.zeros((1, 6)), indices=np.array([i]))
 
 
-def _my_in_goal(p, size_z=0.0):
-    return rules.in_basket(p, size_z, MY_GOAL, _TABLE_Z)
+def _my_in_goal(p):
+    return rules.in_basket(p, MY_GOAL)
 
 
 def _my_near_basket(xy, r):
@@ -792,46 +899,45 @@ def _my_spawn_xy(i, tcp, others):
     return np.array(MY_OBJECTS[i]["xy"])
 
 
-def my_reset_game():
+def my_reset_game(start=False):
+    """物體放回桌上、分數歸零。start=True：開始一局（計時 MY_GAME_DURATION 秒）；False：練習（不計時）"""
     g = my["game"]
     if not MY_GAME_ENABLED:
         g["state"] = "off"
         return
     for i, o in enumerate(MY_OBJECTS):
         _my_place_object(i, o["xy"])
-    g.update(state="playing", score=0, elapsed=0.0, started=False, held=None, settle={}, fallen={})
-    print("[MY] 遊戲重置：物體放回桌上，夾起來放進籃子")
+    g.update(rules.new_game(rules.GAME_PLAYING if start else rules.GAME_PRACTICE, MY_GAME_DURATION),
+             score=0, held=None, fallen={})
+    print(f"[MY] 開始一局（{MY_GAME_DURATION:.0f} 秒）：把禮物夾進籃子" if start else
+          "[MY] 遊戲重置：物體放回桌上（練習，不計時）")
 
 
 def _my_game_step(dt, tcp):
     g = my["game"]
-    if g["state"] != "playing":
+    if g["state"] == "off":
         return
     pos, vel = _my_object_states()
-    if g["started"]:
-        g["elapsed"] += dt
     held = None
     for i, o in enumerate(MY_OBJECTS):
         p, v = pos[i], vel[i]
         lifted = p[2] - (_TABLE_Z + o["size"][2] / 2) > MY_HELD_LIFT
         if lifted and np.linalg.norm(p - tcp) < MY_HELD_DIST:
             held = o["name"]
-            g["started"] = True
         resting = np.linalg.norm(v[:3]) < MY_REST_SPEED
-        # 放進籃子、停下來、而且已經鬆手 -> 得分（籃子裡斜靠著牆 / 疊在別的物體上也算，不用平放）
+        # 放進籃子、停下來、而且已經鬆手 -> 得分（籃子裡斜靠著牆 / 疊在別的物體上也算，不用平放）。
+        # 放進去的留在籃子裡、不重置；被夾出籃子才扣回來。一局結束後分數凍結
         attached = my["attached"] is not None and my["attached"][0] == i
-        if _my_in_goal(p, o["size"][2]) and resting and not attached and np.linalg.norm(p - tcp) > 0.07:
-            g["settle"][i] = g["settle"].get(i, 0.0) + dt
-            if g["settle"][i] >= MY_GOAL_SETTLE_SEC:
-                g["score"] += 1
-                g["settle"][i] = 0.0
-                print(f"[MY] {o['name']} 放進籃子！分數 {g['score']}")
-                _my_place_object(i, _my_spawn_xy(i, tcp, pos))
-        else:
-            g["settle"][i] = 0.0
+        inside = _my_in_goal(p)
+        if g["state"] != rules.GAME_FINISHED:
+            ev = rules.update_basket(g, i, inside and resting and not attached and np.linalg.norm(p - tcp) > 0.07,
+                                     inside and not attached, dt, MY_GOAL_SETTLE_SEC, MY_GOAL_LEAVE_SEC)
+            if ev:
+                g["score"] = len(g["scored"])
+                print(f"[MY] {o['name']} {'放進籃子！' if ev == 'in' else '被拿出籃子，'}分數 {g['score']}")
         # 掉到桌子外面 / 地上：1 秒後放回桌上（不計分）
         off = p[2] < _TABLE_Z - 0.03 or not (MY_TABLE["min"][0] - 0.1 < p[0] < MY_TABLE["max"][0] + 0.1)
-        if off:
+        if off and not inside:
             g["fallen"][i] = g["fallen"].get(i, 0.0) + dt
             if g["fallen"][i] > 1.0:
                 print(f"[MY] {o['name']} 掉下桌子，放回桌上")
@@ -842,6 +948,11 @@ def _my_game_step(dt, tcp):
     if held != g["held"]:
         print(f"[MY] 夾起 {held}" if held else f"[MY] 放開 {g['held']}")
     g["held"] = held
+    # 手勢端暫停（空白鍵、玩到一半按 K 校正）時停表
+    if rules.round_step(g, 0.0 if my["cmd"]["paused"] else dt, len(MY_OBJECTS)):
+        r = g["result"]
+        print(f"[MY] 這一局結束（{'全部放進籃子' if r['reason'] == 'all' else '時間到'}）："
+              f"{r['score']} / {r['total']}，用了 {r['time_used']:.1f} 秒")
 
 
 # ------------------------------------------------------------
@@ -866,6 +977,19 @@ def my_go_home():
     my_reset_camera()
 
 
+def my_resume_if_paused():
+    """Isaac 視窗有焦點時按空白鍵 = Kit 的播放 / 暫停快捷鍵：模擬停住、遙測中斷，手勢端就顯示斷線。
+    遊戲裡空白鍵是「開始遊戲 / 換下一位」，所以 launch_mm_gripper.py 每一圈呼叫這裡：被暫停（不是停止）就馬上繼續，
+    並把這次按鍵轉給手勢端（遙測 space）。在 Script Editor 裡跑時沒人呼叫，手動暫停照常有效"""
+    tl = omni.timeline.get_timeline_interface()
+    if tl.is_playing() or tl.is_stopped():
+        return False
+    tl.play()
+    my["space_presses"] += 1
+    print("[MY] Isaac 視窗按了空白鍵（模擬被暫停）：已自動繼續，按鍵轉給手勢端")
+    return True
+
+
 def _my_handle_event(msg):
     ev, eid = msg.get("event"), msg.get("event_id")
     if not ev or eid == my["last_event_id"]:
@@ -875,6 +999,8 @@ def _my_handle_event(msg):
         my_go_home()
     elif ev == "reset_game":
         my_reset_game()
+    elif ev == "start_game":
+        my_reset_game(start=True)
     elif ev == "reset_camera":
         my_reset_camera()
 
@@ -916,6 +1042,8 @@ def _my_poll_udp():
         c["clutch_id"] = int(msg.get("clutch_id", 0) or 0)
         hand = msg.get("hand") or [0.0, 0.0, 0.0]
         c["hand"] = [float(v) for v in hand[:3]]
+        vel = msg.get("vel")
+        c["vel"] = [float(v) for v in vel[:3]] if isinstance(vel, list) and len(vel) >= 3 else None
         c["cam_orbit"] = float(msg.get("cam_orbit", 0.0) or 0.0)
         c["cam_zoom"] = float(msg.get("cam_zoom", 0.0) or 0.0)
         if isinstance(msg.get("params"), dict):
@@ -952,6 +1080,7 @@ def _my_send_telem(tcp):
         "yaw_deg": (my_cam["azim"] + 180.0) % 360.0,
         "cam": {"azim": round(my_cam["azim"], 1), "elev": round(my_cam["elev"], 1), "dist": round(my_cam["dist"], 2)},
         "homing": my["homing"],
+        "space": my["space_presses"],               # Isaac 視窗按空白鍵的次數（launch_mm_gripper.py 轉給手勢端）
         "grip_meas": meas,
         "grab_ready": MY_OBJECTS[my["grab_ready"]]["name"] if my["grab_ready"] is not None else None,
         "attached": MY_OBJECTS[my["attached"][0]]["name"] if my["attached"] is not None else None,
@@ -960,7 +1089,10 @@ def _my_send_telem(tcp):
         "slow": round(float(my["slow"]), 2),
         "params": {k: round(float(globals()[v[0]]), 4) for k, v in MY_TUNABLE.items()},
         "param_defaults": MY_PARAM_DEFAULTS,
-        "game": {"state": g["state"], "score": g["score"], "elapsed": round(g["elapsed"], 1), "held": g["held"],
+        "game": {"state": g["state"], "score": g["score"], "total": len(MY_OBJECTS),
+                 "elapsed": round(g["elapsed"], 1), "duration": g["duration"],
+                 "time_left": round(max(g["duration"] - g["elapsed"], 0.0), 1), "result": g["result"],
+                 "scored": [MY_OBJECTS[i]["name"] for i in sorted(g["scored"])], "held": g["held"],
                  "goal": [float(MY_GOAL["center"][0]), float(MY_GOAL["center"][1]), float(MY_GOAL["half"])],
                  "goal_color": list(MY_BASKET_COLOR),
                  "table": [MY_TABLE["min"][:2].tolist(), MY_TABLE["max"][:2].tolist()], "table_z": _TABLE_Z,
@@ -1004,6 +1136,7 @@ def _my_follow_hand(dt):
     if not (alive and c["clutch"] and my["enabled"]):
         my["last_hand"] = None
         my["pending"][:] = 0.0
+        my["vel"][:] = 0.0
         my["slow"] = 1.0
         return np.zeros(3)
     hand = np.asarray(c["hand"], dtype=float)
@@ -1011,9 +1144,25 @@ def _my_follow_hand(dt):
         my["clutch_id"] = c["clutch_id"]            # 新的一次握住：只記錄起點
         my["last_hand"] = hand
         my["pending"][:] = 0.0
+        my["vel"][:] = 0.0
         return np.zeros(3)
     d = hand - my["last_hand"]
     my["last_hand"] = hand
+    if c.get("vel") is not None:
+        # 搖桿模式：照速度連續移動（平滑過），每一步都前進，不用等下一個封包
+        fwd, right = _my_control_axes()
+        v = c["vel"]
+        v_cmd = v[0] * right + v[1] * np.array([0.0, 0.0, 1.0]) + v[2] * fwd
+        my["vel"] += (1.0 - math.exp(-dt / max(MY_VEL_SMOOTH_SEC, 1e-3))) * (v_cmd - my["vel"])
+        step = my["vel"] * dt
+        if np.any(step):
+            my["slow"] = _my_approach_scale(my["target_pos"], step)
+            step = step * my["slow"]
+        n = np.linalg.norm(step)
+        if n > MY_MAX_SPEED * dt:
+            step *= MY_MAX_SPEED * dt / n
+        my["pending"] = step.copy()                 # 主迴圈用 pending 判斷「往哪推」；走完就是 0
+        return step
     if np.any(d):
         fwd, right = _my_control_axes()
         dw = d[0] * right + d[1] * np.array([0.0, 0.0, 1.0]) + d[2] * fwd
@@ -1135,6 +1284,17 @@ def _my_ik(tcp, rot, r_off, dt, v_ff):
 def _my_step(dt):
     if dt <= 0:
         dt = 1.0 / 60.0
+    wall = time.monotonic()
+    if wall - my["step_wall"] > 0.5 and my["q_cmd"] is not None:
+        print(f"[MY] 模擬停了 {wall - my['step_wall']:.1f} 秒（這段時間沒有遙測，手勢端會顯示斷線）")
+    my["step_wall"] = wall
+    my["scene_t"] += dt
+    if globals().get("MY_SCENE_THEME", "christmas") == "christmas":
+        christmas_scene.animate_christmas_scene(_my_stage, my["scene_t"])   # 聖誕小鎮的小火車繞圈
+        lit = frozenset(my["game"]["scored"]) if my["game"]["state"] != "off" else frozenset()
+        if lit != my.get("score_lit"):                   # 桌子正面的禮物盒：放進籃子的那個亮起來
+            christmas_scene.show_score(_my_stage, lit, len(MY_OBJECTS))
+            my["score_lit"] = lit
     if my["q_cmd"] is None:
         try:
             if not _my_init_state():
@@ -1197,6 +1357,7 @@ def _my_step(dt):
     _my_ik(tcp, rot, r_off, dt, v_ff)
     _my_gripper_step(dt)
     _my_grasp_assist(dt, tcp, rot)
+    _my_drop_guide_step(dt)
     if MY_GAME_ENABLED:
         _my_game_step(dt, tcp)
     _my_set_pos(_my_target_prim, my["target_pos"])
@@ -1283,7 +1444,9 @@ def _my_update_ui(tcp, now):
                   + "　三指對稱", "rose")
     _my_set_label("cam", f"方位 {my_cam['azim']:.0f}°　距離 {my_cam['dist']:.2f} m", "mist")
     g = my["game"]
-    _my_set_label("game", f"分數 {g['score']}　{int(g['elapsed']) // 60}:{int(g['elapsed']) % 60:02d}"
+    left = int(math.ceil(max(g["duration"] - g["elapsed"], 0.0)))
+    clock = {rules.GAME_PLAYING: f"剩 {left // 60}:{left % 60:02d}", rules.GAME_FINISHED: "結束"}.get(g["state"], "練習")
+    _my_set_label("game", f"分數 {g['score']} / {len(MY_OBJECTS)}　{clock}"
                   + (f"　夾著 {g['held']}" if g["held"] else ""), "sand")
 
 

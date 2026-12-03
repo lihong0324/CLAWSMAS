@@ -348,29 +348,6 @@ def test_left_point_controls_camera():
     assert out.cam_zoom > 0.5
 
 
-def test_home_gesture_fires_once():
-    m, c = gl.GestureMapper(), Clock()
-    hands = [right(center=(900, 150)), left_open(center=(300, 150))]
-    events = [c.run(m, hands, 1).event for _ in range(80)]
-    assert events.count("home") == 1
-
-
-def test_home_gesture_stops_arm_and_needs_home_zone():
-    """單手模式：雙手舉高蓄力時手臂不能被舉高的右手帶著往上；回原位後右手要先放回圓圈"""
-    m, c = gl.GestureMapper(gl.MapperConfig(clutch_mode="one_hand")), Clock()
-    home, _ = m.home_px("right", W, H)
-    out = c.run(m, [right(center=tuple(home))], 30)
-    assert out.clutch
-    hands = [right(center=(home[0], 150)), left_open(center=(300, 150))]
-    outs = [c.run(m, hands, 1) for _ in range(80)]
-    assert any(o.event == "home" for o in outs)
-    assert all(not o.clutch for o in outs[5:])                             # 蓄力開始後手臂就停住
-    out = c.run(m, [right(center=(home[0], 150))], 30)                     # 放下左手、右手還舉著：不跟
-    assert not out.clutch and not m.right.ready
-    out = c.run(m, [right(center=tuple(home))], 30)                        # 放回圓圈：新的起點
-    assert out.clutch and np.allclose(out.arm_vel, 0)
-
-
 def test_home_key_needs_home_zone():
     m, c = gl.GestureMapper(gl.MapperConfig(clutch_mode="one_hand")), Clock()
     home, _ = m.home_px("right", W, H)
@@ -416,6 +393,43 @@ def test_calibration_waits_for_hand_before_timing():
     assert sess.done and cal.source == "calibrated" and sess.retries == 0, sess.message
 
 
+def test_calibration_waits_for_hand_in_circle_and_restarts_step_when_it_leaves():
+    cal = gl.Calibration()
+    sess = gl.CalibrationSession(cal, "3d", prep_sec=0.2, capture_sec=0.5)
+    t = 0.0
+    while t < 2.0:                                                 # 右手在畫面裡但不在圓圈：不計時
+        t += DT
+        sess.update(right(), t, in_zone=False)
+    assert sess.waiting and sess.view(t)["step_progress"] == 0.0 and sess.pose_ok
+    while t < 2.4:                                                 # 進圓圈：開始跑
+        t += DT
+        sess.update(right(), t, in_zone=True)
+    assert not sess.waiting and 0 < sess.view(t)["step_progress"] < 1
+    sess.update(right(), t + 0.1, in_zone=False)                   # 晃出去一下：還不算離開
+    assert not sess.waiting and not sess.warning
+    t += 0.1
+    while t < 3.2:                                                 # 離開太久：這一步重來、說明原因、不扣重試次數
+        t += DT
+        sess.update(None, t, in_zone=False)
+    assert sess.waiting and sess.step == 0 and sess.retries == 0 and "圓圈" in sess.warning
+    assert sess.pose_ok is None
+    poses = {0: right(), 1: right(curl=FIST, thumb=(1.0, 1.0))}
+    sess.update(poses[0], t + DT, in_zone=True)
+    assert not sess.warning                                        # 回到圓圈：提示收掉
+    while not sess.done and t < 15:
+        t += DT
+        sess.update(poses[min(sess.step, 1)], t, in_zone=True)
+    assert sess.done and cal.source == "calibrated", sess.message
+
+
+def test_calibration_view_reports_pose_feedback():
+    sess = gl.CalibrationSession(gl.Calibration(), "3d", prep_sec=0.2, capture_sec=0.5)
+    sess.update(right(curl=FIST), 0.1)                             # 第 1 步要張開，握著拳 = 手勢不對
+    view = sess.view(0.1)
+    assert view["pose"] == "open" and view["pose_text"] == "手張開" and view["pose_ok"] is False
+    assert view["remaining"] == pytest.approx(0.7)
+
+
 def test_calibration_save_load(tmp_path):
     cal = gl.Calibration()
     cal.ranges["3d"]["A"] = ((11.0, 77.0), (22.0, 155.0))
@@ -441,6 +455,10 @@ def test_protocol_roundtrip():
     assert none["grip"] is None and "grasp" not in none            # 沒有夾爪資料就不送 grasp
     assert proto.decode(proto.encode(proto.make_cmd(1, 1, False, 0, [0, 0, 0], grip, grasp=0.6)))["grasp"] == 0.6
     assert proto.decode(b"\xff\x00") is None
+    vel = proto.decode(proto.encode(proto.make_cmd(1, 1, True, 0, [0, 0, 0], None, vel=[0.1, 0, -0.05])))
+    assert vel["vel"] == [0.1, 0.0, -0.05]                          # 搖桿模式：Isaac 端照速度連續移動
+    assert "vel" not in proto.make_cmd(1, 1, False, 0, [0, 0, 0], None, vel=[0.1, 0, 0])   # 沒握住不送
+    assert "vel" not in proto.make_cmd(1, 1, True, 0, [0, 0, 0], None)                      # 位置模式 / 舊版
 
 
 
@@ -603,6 +621,44 @@ def test_calibration_extend_ratio_save_load(tmp_path):
 
 
 # ------------------------------------------------------------
+# 比中指提示
+# ------------------------------------------------------------
+def rude(center=RIGHT_C, label="Right"):
+    return hg.synthetic_hand(center, 110.0, curl={"A": (85, 170)}, others_curl=(85, 170), label=label)
+
+
+def test_middle_finger_shape_only_matches_middle_finger():
+    assert gl.is_middle_finger(rude().landmarks)
+    for hand in (right(), right(curl=FIST, others_curl=(85, 170)), left_point(), left_fist(), left_open(),
+                 right(curl={"A": (85, 170), "B": (0, 0)}, others_curl=(0, 0))):    # 只彎食指（夾爪 A）不算
+        assert not gl.is_middle_finger(hand.landmarks)
+
+
+def test_middle_finger_warning_after_hold_then_lingers():
+    m, c = gl.GestureMapper(), Clock()
+    assert not c.run(m, [rude()], int(1.4 / DT)).rude                # 還沒滿 1.5 秒
+    assert c.run(m, [rude()], int(0.2 / DT)).rude
+    assert c.run(m, [right()], int(1.8 / DT)).rude                   # 手放下：再留一下
+    assert not c.run(m, [right()], int(0.4 / DT)).rude
+
+
+def test_middle_finger_warning_any_hand_and_flaky_detection():
+    m, c = gl.GestureMapper(), Clock()
+    left_rude = rude(LEFT_C, "Left")
+    for _ in range(int(1.6 / DT / 4)):                               # 左手、偵測斷斷續續（每次斷 < 0.3 秒）
+        c.run(m, [right(), left_rude], 2)
+        out = c.run(m, [right()], 2)
+    assert c.run(m, [right(), left_rude], 1).rude
+    m, c = gl.GestureMapper(), Clock()                               # 第三隻手（沒分配到左右手）也算
+    out = c.run(m, [right(), left_open(), rude((640, 150), "")], int(1.6 / DT))
+    assert out.rude
+    m, c = gl.GestureMapper(), Clock()                               # 斷超過 0.3 秒：重新計時
+    c.run(m, [rude()], int(1.0 / DT))
+    c.run(m, [], int(0.5 / DT))
+    assert not c.run(m, [rude()], int(1.0 / DT)).rude
+
+
+# ------------------------------------------------------------
 # 手太遠提示
 # ------------------------------------------------------------
 def test_too_far_warning_when_hand_is_small():
@@ -673,6 +729,43 @@ def test_video_recorder_roundtrip(tmp_path):
     rows = open(path[:-4] + ".csv").read().strip().splitlines()
     assert n == 20 and len(rows) == 21 and rows[0] == "frame,t,cam_fid"
     assert float(rows[-1].split(",")[1]) == pytest.approx(19 / 30, abs=1e-3)
+
+
+def test_camera_reconnects_after_read_failures_and_finds_replugged_usb(monkeypatch):
+    pytest.importorskip("cv2")
+    cs = _load("mm_gripper_camera_source", "camera_source.py")
+    frame = np.zeros((4, 4, 3), np.uint8)
+
+    class Cap:
+        def __init__(self, path, frames):
+            self.path, self.frames = path, frames
+
+        def isOpened(self):
+            return True
+
+        def read(self):
+            return (True, frame) if self.frames else (False, None)
+
+        def release(self):
+            pass
+
+    opened = []
+    monkeypatch.setattr(cs, "find_usb_webcam", lambda: "/dev/video2")   # 拔插後換成 video2
+    cam = cs.CameraSource("/dev/video0")
+    cam.spec, cam.source, cam.RECONNECT_SEC = "usb", "/dev/video0", 0.05
+    cam._cap = Cap("/dev/video0", False)                            # 原本那台讀不到畫面
+
+    def fake_open():
+        opened.append(cam.source)
+        return Cap(cam.source, True)
+
+    monkeypatch.setattr(cam, "_open", fake_open)
+    monkeypatch.setattr(cs.time, "sleep", lambda s: None)
+    published = []
+    monkeypatch.setattr(cam, "_publish", lambda f: (published.append(f), setattr(cam, "_running", False)))
+    cam._running = True
+    cam._loop()
+    assert opened == ["/dev/video2"] and len(published) == 1
 
 
 # ------------------------------------------------------------
@@ -960,7 +1053,7 @@ def test_tuning_isaac_params_follow_telemetry():
     assert "params" not in proto.make_cmd(1, 2, False, 0, np.zeros(3), None)
     rows = dict((k, (text, ok)) for k, _, text, ok, _ in t.rows(cfg, telem))
     assert rows["assist_radius"] == ("9 cm", True) and rows["assist_close"] == ("—", False)
-    assert rows["arm_mode"] == ("搖桿（越遠越快）", True) and rows["rate_speed"] == ("15 cm/s", True)
+    assert rows["arm_mode"] == ("搖桿（越遠越快）", True) and rows["rate_speed"] == ("22 cm/s", True)
     assert "gain_xy" not in rows                                            # 搖桿模式不顯示位置對應的倍率
     cfg.arm_mode = "position"
     rows = dict((k, (text, ok)) for k, _, text, ok, _ in t.rows(cfg, telem))
@@ -991,13 +1084,13 @@ def test_rate_mode_is_default_and_moves_while_held_off_center():
     assert out.clutch and np.allclose(out.hand, 0, atol=1e-6)               # 停在起點：不動
     z = m.anchor[2]
     f = hg.focal_px(W, m.cfg.hfov_deg)
-    dx = int(round(0.08 * f / z))                                          # 手往右 8 cm（死區 2.5 cm、推到底 12 cm）
+    dx = int(round(0.08 * f / z))                                          # 手往右 8 cm（死區 2.5 cm、推到底 10 cm）
     c.run(m, [right(center=(RIGHT_C[0] + dx, RIGHT_C[1]))], 5)
     h1 = c.run(m, [right(center=(RIGHT_C[0] + dx, RIGHT_C[1]))], 1).hand.copy()
     out = c.run(m, [right(center=(RIGHT_C[0] + dx, RIGHT_C[1]))], 30)      # 手停在右邊 1 秒：手臂一直往右
     speed = (out.hand[0] - h1[0]) / (30 * DT)
-    expected = ((0.08 - 0.025) / (0.12 - 0.025)) ** 1.5 * m.cfg.rate_speed
-    assert speed == pytest.approx(expected, rel=0.15) and out.arm_vel[0] > 0
+    expected = ((0.08 - 0.025) / (m.cfg.rate_full_m - 0.025)) ** 1.5 * m.cfg.rate_speed
+    assert speed == pytest.approx(expected, rel=0.15) and out.arm_vel[0] > 0 and out.arm_rate
     assert abs(out.hand[1]) < 1e-6 and abs(out.hand[2]) < 1e-6              # 只往右，不會順便往上 / 往前
     held = out.hand.copy()
     out = c.run(m, [right()], 30)                                          # 手回到起點：停
