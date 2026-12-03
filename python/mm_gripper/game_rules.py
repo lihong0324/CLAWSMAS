@@ -12,10 +12,11 @@ import numpy as np
 # ---- 籃子 ----
 
 
-def in_basket(p, size_z, goal, table_z):
-    """物體中心在籃子內側，而且底部低於籃子口（夾著停在籃子正上方不算）"""
-    inside = np.all(np.abs(np.asarray(p[:2], dtype=float) - goal["center"]) < goal["half"])
-    return bool(inside and p[2] - size_z / 2 < table_z + goal.get("height", 0.0) + 0.01)
+def in_basket(p, goal):
+    """物體中心在籃子內側的正上方（任何高度都算：疊了好幾層、斜靠著牆都算；夾著的、還在動的由呼叫端排除）。
+    牆外都不算：掉下桌子（就算是掉在籃子旁邊）不算分"""
+    d = np.abs(np.asarray(p[:2], dtype=float) - goal["center"])
+    return bool(np.all(d < goal["half"]))
 
 
 def near_basket(xy, r, goal, margin=0.01):
@@ -61,3 +62,50 @@ def outline_states(n, attached, ready):
     """每個物體要畫哪一種外框：attached = 夾著的物體索引、ready = 夾爪對準（可以夾）的物體索引（沒有就 None）
     回傳 ["idle" / "ready" / "held", ...]：夾著的優先"""
     return ["held" if i == attached else ("ready" if i == ready else "idle") for i in range(n)]
+
+
+# ---- 一局遊戲 ----
+# practice：練習（校正 / 教學 / 等開始），會計分、不計時；playing：計時中；finished：時間到或全部放進籃子，結果凍結
+GAME_PRACTICE, GAME_PLAYING, GAME_FINISHED = "practice", "playing", "finished"
+
+
+def new_game(state=GAME_PRACTICE, duration=60.0):
+    """scored = 目前在籃子裡的物體索引（放進去的不會重置，拿出來就不算）；timers = 每個物體目前狀態持續多久"""
+    return {"state": state, "duration": float(duration), "elapsed": 0.0, "scored": set(), "timers": {},
+            "result": None}
+
+
+def update_basket(game, i, settled_in, inside, dt, settle_sec, leave_sec):
+    """物體 i 放進 / 拿出籃子。settled_in：在籃子裡、靜止、已經鬆手；inside：位置還在籃子裡（被夾著、還在晃也算）。
+    放進去要連續 settle_sec 秒、拿出來要連續 leave_sec 秒才算。回傳 "in" / "out" / None"""
+    scored, timers = game["scored"], game["timers"]
+    if i in scored:
+        timers[i] = 0.0 if inside else timers.get(i, 0.0) + dt
+        if timers[i] >= leave_sec:
+            scored.discard(i)
+            timers[i] = 0.0
+            return "out"
+        return None
+    timers[i] = timers.get(i, 0.0) + dt if settled_in else 0.0
+    if timers[i] >= settle_sec:
+        scored.add(i)
+        timers[i] = 0.0
+        return "in"
+    return None
+
+
+def round_step(game, dt, total):
+    """計時中累加時間；全部放進籃子（"all"）或時間到（"time"）就結束、記下結果。回傳剛結束的原因或 None"""
+    if game["state"] != GAME_PLAYING:
+        return None
+    game["elapsed"] = min(game["elapsed"] + dt, game["duration"])
+    if len(game["scored"]) >= total:
+        reason = "all"
+    elif game["elapsed"] >= game["duration"]:
+        reason = "time"
+    else:
+        return None
+    game["state"] = GAME_FINISHED
+    game["result"] = {"reason": reason, "score": len(game["scored"]), "total": int(total),
+                      "time_used": round(game["elapsed"], 1)}
+    return reason

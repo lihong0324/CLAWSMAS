@@ -20,6 +20,8 @@
 #                             （A/B 爪的張開角度固定在三指 120° 對稱，由 Isaac 端設定，不經過協定）
 #    "grasp": 0.6,            食指 + 中指實際彎了多少（0~1，不套夾爪曲線），Isaac 端用來判斷「握拳 = 夾住」；
 #                             夾爪曲線只改變手指看起來怎麼動，不改變多用力握才夾得住。沒有這個欄位 = 用 grip 判斷
+#    "vel": [r, u, f] | 省略, 搖桿模式：手臂速度 (m/s，同 hand 的方向)。Isaac 端每一步照（平滑過的）速度連續移動，
+#                             封包之間也不會停頓，比用 hand 的差分順；沒有這個欄位（位置模式 / 舊版）= 用 hand
 #    "cam_orbit": ±1, "cam_zoom": ±1,   左手比食指：環繞 / 放大縮小（速度）
 #    "paused": false,
 #    "params": {"assist_radius": 0.09, ...} | 省略    專業模式調整的 Isaac 端參數（每個封包都帶，掉包也沒關係）
@@ -35,7 +37,10 @@
 #    "grab_above": "cube" | null,   對準了但還懸在物體上方（不能夾，要再往下）
 #    "attached": "cube" | null, "assist_block": false,   沒夾好被放掉 -> 手張開再夾一次
 #    "params": {...}, "param_defaults": {...},      Isaac 端可調參數目前的值 / 預設值
-#    "game": {"state": "playing|off", "score": 3, "elapsed": 42.1, "held": "cube" | null,
+#    "game": {"state": "practice|playing|finished|off", "score": 2, "total": 3,   score = 目前在籃子裡的件數
+#             "elapsed": 42.1, "duration": 60.0, "time_left": 17.9,              practice 不計時
+#             "result": null | {"reason": "time|all", "score": 2, "total": 3, "time_used": 60.0},
+#             "scored": ["cube", "bar"], "held": "cube" | null,
 #             "goal": [x, y, half], "goal_color": [r, g, b],  # 可選：場景主題的籃子色（0~1）
 #             "table": [[xmin, ymin], [xmax, ymax]], "table_z": 0.12,
 #             "objects": [{"name": "cube", "pos": [x, y, z]}, ...]}}
@@ -55,7 +60,8 @@ WATCHDOG_SEC = 0.5       # Isaac 端超過這麼久沒收到指令就停住（�
 
 FINGERS = ("A", "B", "C")
 EVENT_HOME = "home"
-EVENT_RESET_GAME = "reset_game"
+EVENT_RESET_GAME = "reset_game"         # 物體歸位、分數歸零，練習（不計時）
+EVENT_START_GAME = "start_game"         # 物體歸位、分數歸零，開始一局（計時）
 EVENT_RESET_CAMERA = "reset_camera"
 EVENT_REPEAT_SEC = 0.5
 
@@ -65,7 +71,7 @@ def _r(v, n=4):
 
 
 def make_cmd(seq, sid, clutch, clutch_id, hand, grip, cam_orbit=0.0, cam_zoom=0.0,
-             paused=False, event=None, event_id=0, params=None, grasp=None):
+             paused=False, event=None, event_id=0, params=None, grasp=None, vel=None):
     msg = {
         "type": "cmd", "seq": int(seq), "t": time.time(), "sid": int(sid),
         "clutch": bool(clutch), "clutch_id": int(clutch_id),
@@ -76,6 +82,8 @@ def make_cmd(seq, sid, clutch, clutch_id, hand, grip, cam_orbit=0.0, cam_zoom=0.
     }
     if params:
         msg["params"] = {k: _r(v) for k, v in params.items()}
+    if vel is not None and clutch:
+        msg["vel"] = [_r(v) for v in vel]
     if grasp is not None and grip is not None:
         msg["grasp"] = _r(grasp, 3)
     return msg

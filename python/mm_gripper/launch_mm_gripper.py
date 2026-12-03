@@ -111,9 +111,12 @@ if display_args.dashboard and not HEADLESS:
     print("[MY] 螢幕 1：即時夾爪場景、分數與任務資訊；F11 = 全螢幕")
 
 stepper = RealtimeStepper(shared_globals.get("world"))     # 模擬跟上真實時間（見 isaac_realtime.py）
+resume_if_paused = shared_globals.get("my_resume_if_paused")
 print("\n[MY] Isaac Sim 端就緒，等待手勢程式連線。")
 try:
     while simulation_app.is_running():
+        if resume_if_paused is not None:
+            resume_if_paused()             # Isaac 視窗按空白鍵會暫停模擬：馬上繼續（見 mm_gripper_isaac_control.py）
         stepper.update(app)
         if dashboard is not None:
             dashboard.update()

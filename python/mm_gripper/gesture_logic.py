@@ -23,7 +23,9 @@
 #   ☝ 只伸食指   視角：以比出食指那一刻的位置為中心，左右 = 環繞、上下 = 放大縮小（速度）
 #   🖐 張開       不動作
 #
-# 雙手張開舉高 home_hold_sec 秒 = 手臂回原位（蓄力時手臂停住；回原位之後右手要先放回預設位置）
+# 手臂回原位：按 H（或畫面上的按鈕）。原本的「雙手張開舉高」手勢拿掉了（容易誤觸、小朋友也記不住）
+#
+# 比中指：畫面裡任何一隻手比中指超過 1.5 秒 -> 相機畫面中間跳「請勿對著螢幕比中指」（只提示，不影響操作）
 #
 # 座標：已左右鏡像的畫面像素（x 右、y 下）。測試：python -m pytest tests/test_mm_gripper_logic.py -q
 # ============================================================
@@ -83,6 +85,41 @@ def classify_pose(lm, ratio=EXTEND_RATIO):
     if n == 0:
         return POSE_FIST
     return POSE_OTHER
+
+
+# 比中指：中指伸直、食指 / 無名指 / 小指都明顯彎起來（比例低於這個值，握拳約 0.57~0.71），大拇指不管
+RUDE_CURLED = 0.95
+RUDE_HOLD_SEC = 1.5             # 持續這麼久才跳警告
+RUDE_GRACE_SEC = 0.3            # 中間偵測斷掉這麼久以內不重新計時
+RUDE_LINGER_SEC = 2.0           # 手放下之後警告再留這麼久
+
+
+def is_middle_finger(lm, ratio=EXTEND_RATIO):
+    idx, mid, ring, pinky = finger_extension(lm)
+    mid_thr = np.broadcast_to(np.asarray(ratio, dtype=float), (4,))[1]
+    return bool(mid > max(mid_thr, EXTEND_RATIO) and max(idx, ring, pinky) < RUDE_CURLED)
+
+
+class RudeGestureMonitor:
+    """任何一隻手比中指超過 RUDE_HOLD_SEC 秒 -> 警告（手放下後再留 RUDE_LINGER_SEC 秒）"""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self._start = self._last = None
+        self._until = -math.inf
+
+    def update(self, seen, t):
+        if seen:
+            if self._start is None:
+                self._start = t
+            self._last = t
+            if t - self._start >= RUDE_HOLD_SEC:
+                self._until = t + RUDE_LINGER_SEC
+        elif self._last is not None and t - self._last > RUDE_GRACE_SEC:
+            self._start = self._last = None
+        return t < self._until
 
 
 class PoseDebouncer:
@@ -233,7 +270,8 @@ class Calibration:
 
 class CalibrationSession:
     """遊戲開始前（新手教學之前）自動跑一次，之後按 K 可以重做：依序擺兩個手勢，
-    每個先準備 prep_sec 秒、再收集 capture_sec 秒的右手特徵（取中位數）。看到右手才開始計時
+    每個先準備 prep_sec 秒、再收集 capture_sec 秒的右手特徵（取中位數）。
+    右手放進畫面上的圓圈才開始計時（update 的 in_zone）；中途離開圓圈超過 OUT_GRACE_SEC 秒，這一步從頭來
     每一步結束時檢查手勢對不對（張開那步要看到四指伸直、握拳那步要看到四指彎起），不對就重來那一步；
     結束後 report 列出每個特徵的量測值與是否採用，一個都沒採用就不存檔"""
 
@@ -242,11 +280,14 @@ class CalibrationSession:
     # 用原本的門檻可能判斷不成張開，這一步就一直重來、量不到自己的值
     CHECK_RATIO = {"open": EXTEND_RANGE[0], "fist": EXTEND_RATIO}
     MAX_RETRY = 2
+    OUT_GRACE_SEC = 0.4         # 手短暫晃出圓圈 / 偵測掉一兩幀不算離開
 
     STEPS = (
         ("open", "右手張開，掌心朝鏡頭"),
         ("fist", "右手握拳（大拇指往內包住）"),
     )
+    SHORT = {"open": "手張開", "fist": "握拳"}
+    LEFT_ZONE = "右手離開圓圈了，放回去再量一次"
 
     def __init__(self, calibration, kind, prep_sec=1.5, capture_sec=2.0):
         self.cal, self.kind = calibration, kind
@@ -259,7 +300,9 @@ class CalibrationSession:
         self.warning = ""                       # 這一步重來的原因（HUD 顯示）
         self.retries = 0
         self.report = []                        # 結束後的逐項結果（終端機印）
+        self.pose_ok = None                     # 這一幀右手的手勢對不對（None = 沒看到右手；HUD 即時回饋）
         self._poses = []
+        self._out_t = None
 
     @property
     def waiting(self):
@@ -270,6 +313,20 @@ class CalibrationSession:
     def instruction(self):
         return self.STEPS[min(self.step, len(self.STEPS) - 1)][1]
 
+    @property
+    def step_name(self):
+        return self.STEPS[min(self.step, len(self.STEPS) - 1)][0]
+
+    def view(self, t):
+        """HUD 要畫的東西"""
+        step, phase, progress = self.progress(t)
+        total = self.prep_sec + self.capture_sec
+        el = 0.0 if self.t0 is None else min(t - self.t0, total)
+        return {"progress": (step, phase, progress), "instruction": self.instruction, "warning": self.warning,
+                "waiting": self.waiting, "total": len(self.STEPS), "pose": self.step_name,
+                "pose_text": self.SHORT[self.step_name], "pose_ok": self.pose_ok,
+                "step_progress": el / total, "remaining": total - el}
+
     def progress(self, t):
         """(第幾步, 階段 'prep' / 'capture', 0~1)"""
         if self.t0 is None:
@@ -279,15 +336,29 @@ class CalibrationSession:
             return self.step, "prep", el / self.prep_sec
         return self.step, "capture", min((el - self.prep_sec) / self.capture_sec, 1.0)
 
-    def update(self, hand, t):
+    def update(self, hand, t, in_zone=True):
+        """in_zone：右手掌心在畫面上的圓圈裡"""
         if self.done:
             return
-        if self.t0 is None:
-            if hand is None:                    # 剛開始玩家可能還沒就位：等右手出現再計時，不要直接判失敗
-                return
-            self.t0 = t
-        el = t - self.t0
         name = self.STEPS[self.step][0]
+        self.pose_ok = None if hand is None else \
+            classify_pose(hand.landmarks, self.CHECK_RATIO[name]) == self.EXPECT[name]
+        if hand is None or not in_zone:
+            # 還沒就位：等右手進圓圈再計時，不要直接判失敗；量到一半離開太久 = 這一步重來
+            if self.t0 is not None:
+                if self._out_t is None:
+                    self._out_t = t
+                if t - self._out_t > self.OUT_GRACE_SEC:
+                    self.t0, self._out_t, self._poses = None, None, []
+                    self.samples[name] = []
+                    self.warning = self.LEFT_ZONE
+            return
+        self._out_t = None
+        if self.t0 is None:
+            self.t0 = t
+            if self.warning == self.LEFT_ZONE:
+                self.warning = ""
+        el = t - self.t0
         if el >= self.prep_sec and hand is not None and not hand.hold_grip:   # 結合時只有 YOLO 的幀不採樣
             use_z = hand.has_z
             L, B = hg.palm_axes(hand.landmarks, use_z)
@@ -411,8 +482,8 @@ class MapperConfig:
     clutch_mode: str = "left_fist"
     # 手臂控制方式：rate = 搖桿（手離起點越遠移得越快，回到起點附近就停）；position = 位置對應（手移多少就跟多少）
     arm_mode: str = "rate"
-    rate_speed: float = 0.15        # 搖桿推到底時手臂的速度 (m/s)；Isaac 端 MY_MAX_SPEED 是上限
-    rate_full_m: float = 0.12       # 手離起點這麼遠 = 推到底 (m)
+    rate_speed: float = 0.22        # 搖桿推到底時手臂的速度 (m/s)；Isaac 端 MY_MAX_SPEED 是上限（原本 0.15，玩起來太慢）
+    rate_full_m: float = 0.10       # 手離起點這麼遠 = 推到底 (m)（原本 0.12）
     rate_deadzone_m: float = 0.025  # 左右上下的死區 (m)：手離起點這麼近，手臂不動
     # 前後的死區 / 推到底的距離（手掌大小推的深度比較抖，留大一點的緩衝：手稍微前後晃手臂不動）
     rate_deadzone_depth_m: float = 0.07
@@ -453,8 +524,6 @@ class MapperConfig:
     cam_radius: float = 0.15        # 左手視角搖桿推到底的距離（畫面高的比例）
     cam_deadzone: float = 0.2
     cam_expo: float = 1.4
-    home_hold_sec: float = 1.5
-    home_raise_y: float = 0.30
 
 
 @dataclass
@@ -499,14 +568,14 @@ class ControlOutput:
     clutch_id: int = 0
     hand: np.ndarray = field(default_factory=lambda: np.zeros(3))   # (右, 上, 前) m，已乘增益（搖桿模式 = 速度的積分）
     arm_vel: np.ndarray = field(default_factory=lambda: np.zeros(3))  # 搖桿模式：手臂速度 (右, 上, 前) m/s
+    arm_rate: bool = False          # 這一幀是搖桿模式（送 arm_vel 給 Isaac 端直接照速度走）
     grip: dict = None
     grasp: float = 0.0              # 食指 + 中指實際彎了多少（不套夾爪曲線），Isaac 端判斷「夾住」用
     cam_orbit: float = 0.0
     cam_zoom: float = 0.0
     waiting_right: bool = False     # 左手握著，但右手不在畫面裡
     too_far: bool = False           # 手在畫面上太小（離鏡頭太遠），快要抓不到了
-    home_progress: float = 0.0
-    event: str = None
+    rude: bool = False              # 有手比中指超過 1.5 秒：畫面中間跳「請勿對著螢幕比中指」
 
 
 # ------------------------------------------------------------
@@ -599,13 +668,12 @@ class GestureMapper:
         self._f_left = OneEuroFilter(1.5, 0.01)
         self._pose = {s: PoseDebouncer(c.pose_frames) for s in ("right", "left")}
         self._far = {s: TooFarMonitor() for s in ("right", "left")}
+        self._rude = RudeGestureMonitor()
         self.clutch_on = False
         self.clutch_id = 0
         self.anchor = None
         self.grip_locked = False
         self.right_hand = None
-        self._home_t0 = None
-        self._home_fired = False
         self._virtual = np.zeros(3)     # 搖桿模式：速度積分出來的位移（照位置對應的協定送給 Isaac）
         self._virtual_id = None
         self._t_prev = None
@@ -651,8 +719,8 @@ class GestureMapper:
         self.clutch_on = False
 
     def home(self):
-        """回原位（H 或雙手舉高）：手臂停住，右手要先放回預設位置才重新開始。
-        不重設的話搖桿起點還是舊的：手舉高做回原位手勢時離起點很遠，手臂一回到原位又馬上被帶走"""
+        """回原位（H）：手臂停住，右手要先放回預設位置才重新開始。
+        不重設的話搖桿起點還是舊的：手臂一回到原位又馬上被帶走"""
         self.clutch_on = False
         self.right.ready, self.right.dwell, self.right.dwell_t0 = False, 0.0, None
 
@@ -799,23 +867,6 @@ class GestureMapper:
             st.center = None
             st.raw, st.value = np.zeros(2), np.zeros(2)
 
-    # ---- 回原位 ----
-    def _update_home(self, t, h):
-        r, l = self.right, self.left
-        ok = (r.present and l.present and r.pose == POSE_OPEN and l.pose == POSE_OPEN
-              and r.palm_px is not None and l.palm is not None
-              and r.palm_px[1] < self.cfg.home_raise_y * h and l.palm[1] < self.cfg.home_raise_y * h)
-        if not ok:
-            self._home_t0, self._home_fired = None, False
-            return 0.0, None
-        if self._home_t0 is None:
-            self._home_t0 = t
-        prog = min((t - self._home_t0) / self.cfg.home_hold_sec, 1.0)
-        if prog >= 1.0 and not self._home_fired:
-            self._home_fired = True
-            return prog, "home"
-        return prog, None
-
     def _prev_positions(self):
         """正在追蹤（已經回到預設位置）的手上一幀的位置。還沒回到預設位置的那一邊不鎖定，
         每一幀重新挑最靠近預設位置的手——旁邊有別人的手也不會卡住位置"""
@@ -858,30 +909,30 @@ class GestureMapper:
         for side, hand in sides.items():
             frac = None if hand is None else self.hand_size_frac(hand, w)
             too_far = self._far[side].update(frac, t, self.cfg) or too_far
+        # 畫面裡任何一隻手都算（包括沒分配到左右手的第三隻手）
+        rude = self._rude.update(any(is_middle_finger(hd.landmarks, self.cal.extend_ratio) for hd in hands), t)
         self._update_right(sides["right"], w, h, t)
         self._update_left(sides["left"], w, h, t)
         r, l, c = self.right, self.left, self.cfg
-        home_progress, event = self._update_home(t, h)
-        if event == "home":
-            self.home()
 
         # 離合：one_hand = 右手在畫面裡就跟；left_fist = 左手握拳 且 右手在畫面裡
         # （右手不見之後再回來，要先回到預設位置 r.ready 才開始跟，起點 = 右邊中間）
-        # 雙手舉高蓄力回原位的時候手臂先停住（單手模式下右手舉高本來會讓手臂一直往上）
         want = True if c.clutch_mode == "one_hand" else (l.present and l.mode == LEFT_CLUTCH)
-        can = want and r.present and r.pos_cam is not None and r.ready and home_progress <= 0
+        can = want and r.present and r.pos_cam is not None and r.ready
         if can and (not self.clutch_on or r.jumped):
             self.clutch_id += 1                     # 新的起點：Isaac 端看到新 id 只記錄、不移動
             self.anchor = r.pos_cam.copy()
         self.clutch_on = can
 
         out = ControlOutput(clutch=self.clutch_on, clutch_id=self.clutch_id,
-                            waiting_right=c.clutch_mode != "one_hand" and want and not can, too_far=too_far)
+                            waiting_right=c.clutch_mode != "one_hand" and want and not can, too_far=too_far,
+                            rude=rude)
         if self.clutch_on and c.arm_mode == "rate":
             # 搖桿：速度積分成位移再送出去（Isaac 端照位置對應的方式跟），新的 clutch_id 從 0 開始
             if self._virtual_id != self.clutch_id:
                 self._virtual_id, self._virtual = self.clutch_id, np.zeros(3)
             out.arm_vel = self.rate_offset(r.pos_cam - self.anchor) * c.rate_speed
+            out.arm_rate = True
             self._virtual = self._virtual + out.arm_vel * dt
             out.hand = self._virtual.copy()
         elif self.clutch_on:
@@ -892,5 +943,4 @@ class GestureMapper:
         out.grasp = self.grasp_level()
         if l.mode == LEFT_CAMERA:
             out.cam_orbit, out.cam_zoom = float(l.value[0]), float(l.value[1])
-        out.home_progress, out.event = home_progress, event
         return out

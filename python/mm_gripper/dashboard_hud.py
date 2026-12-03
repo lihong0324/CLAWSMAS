@@ -2,13 +2,15 @@
 
 The camera is fitted without cropping; mapper landmarks remain in source pixels.
 Only the private video copy receives overlays, so stale-frame redraws are safe.
+A 16:9 camera fills the 1520 × 855 video area exactly (no letterbox); the strip
+below it shows the round: time left, score and which gifts are in the basket.
 """
 
 import cv2
 import numpy as np
 
 from gesture_logic import LEFT_CAMERA
-from hud import Hud, TextRenderer, Image, _ascii, _blit, _hex
+from hud import OBJECT_NAMES, Hud, TextRenderer, Image, _ascii, _blit, _hex, result_text
 
 if Image is not None:
     from PIL import ImageDraw, ImageFont
@@ -69,7 +71,9 @@ class FlatTextRenderer(TextRenderer):
 
 
 class DashboardHud(Hud):
-    WIDTH, HEIGHT, HEADER, CAMERA_WIDTH = 1920, 1080, 88, 1320
+    WIDTH, HEIGHT, HEADER, CAMERA_WIDTH = 1920, 1080, 88, 1520
+    VIDEO_BOTTOM = HEADER + CAMERA_WIDTH * 9 // 16     # 943：16:9 鏡頭剛好填滿，下面是遊戲狀態列
+    SIDE_X, SIDE_R = CAMERA_WIDTH + 32, WIDTH - 32     # 右欄內容的左右邊界
 
     def __init__(self, mapper_cfg, font_path=None):
         super().__init__(mapper_cfg, font_path)
@@ -95,28 +99,32 @@ class DashboardHud(Hud):
             raise ValueError("The dashboard requires a nonempty camera frame")
         self.buttons = []
         canvas = np.full((self.HEIGHT, self.WIDTH, 3), PAPER, np.uint8)
-        canvas[self.HEADER:, :self.CAMERA_WIDTH] = INK
+        canvas[self.HEADER:self.VIDEO_BOTTOM, :self.CAMERA_WIDTH] = INK
         video = frame.copy()
         stale = bool(info.get("camera_stale") or info.get("camera_error"))
         if stale:
             video = cv2.convertScaleAbs(video, alpha=0.42)
         else:
             self._video_overlays(video, mapper, out, info)
-        scale = min(self.CAMERA_WIDTH / width, (self.HEIGHT - self.HEADER) / height)
+        video_h = self.VIDEO_BOTTOM - self.HEADER
+        scale = min(self.CAMERA_WIDTH / width, video_h / height)
         fitted_w = min(self.CAMERA_WIDTH, max(1, round(width * scale)))
-        fitted_h = min(self.HEIGHT - self.HEADER, max(1, round(height * scale)))
+        fitted_h = min(video_h, max(1, round(height * scale)))
         x0 = (self.CAMERA_WIDTH - fitted_w) // 2
-        y0 = self.HEADER + (self.HEIGHT - self.HEADER - fitted_h) // 2
+        y0 = self.HEADER + (video_h - fitted_h) // 2
         self.camera_rect = (x0, y0, x0 + fitted_w, y0 + fitted_h)
         self._source_size = (width, height)
         canvas[y0:y0 + fitted_h, x0:x0 + fitted_w] = cv2.resize(
             video, (fitted_w, fitted_h), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
         self._header(canvas, info, stale)
+        self._status_strip(canvas, info)
         if info.get("mode", "play") == "pro":
             self._parameters(canvas, info)
         else:
             self._play_sidebar(canvas, mapper, out, info, stale)
         self._notices(canvas, mapper, out, info, stale)
+        if out.rude and not stale:
+            self._rude_banner(canvas)
         cv2.line(canvas, (self.CAMERA_WIDTH, self.HEADER), (self.CAMERA_WIDTH, self.HEIGHT), INK, 2)
         return canvas
 
@@ -138,8 +146,10 @@ class DashboardHud(Hud):
                 for x0, y0, x1, y1 in panels:
                     cv2.rectangle(overlay, (x0, y0), (x1, y1), INK, -1)
                 cv2.addWeighted(overlay, 0.84, video, 0.16, 0, dst=video)
-            startup_wait = info.get("stage") in ("calib", "ready")
-            if not startup_wait:
+            startup_wait = info.get("stage") in ("calib", "ready", "result")
+            if info.get("calib") or info.get("stage") == "calib":
+                self._draw_calib_zone(video, mapper, info.get("calib"), w, h, scale)
+            elif not startup_wait:
                 self._draw_home_zones(video, mapper, w, h, scale)
             for hand in (mapper.left, mapper.right):
                 if hand.present and hand.landmarks is not None:
@@ -169,16 +179,17 @@ class DashboardHud(Hud):
         self.text.put(img, "螢幕 2", (314, 44), 20, PAPER, "cm", "regular")
         self.text.put(img, "前置鏡頭", (372, 44), 20, anchor="lm", weight="regular")
         cv2.line(img, (496, 0), (496, self.HEADER), INK, 2)
-        for x in (1320, 1620):
+        x_isaac, x_track = self.CAMERA_WIDTH - 300, self.CAMERA_WIDTH
+        for x in (x_isaac, x_track):
             cv2.line(img, (x, 0), (x, self.HEADER), INK, 2)
         ok = bool(info.get("isaac_ok"))
-        cv2.rectangle(img, (1352, 38), (1363, 49), INK if ok else RED, -1)
+        cv2.rectangle(img, (x_isaac + 32, 38), (x_isaac + 43, 49), INK if ok else RED, -1)
         self.text.put(img, "Isaac Sim 已連線" if ok else "Isaac Sim 未連線",
-                      (1376, 44), 20, INK if ok else LABEL, "lm")
-        cv2.rectangle(img, (1652, 38), (1663, 49), RED if stale else INK, -1)
+                      (x_isaac + 56, 44), 20, INK if ok else LABEL, "lm")
+        cv2.rectangle(img, (x_track + 32, 38), (x_track + 43, 49), RED if stale else INK, -1)
         fps = max(float(info.get("fps") or 0), 0)
         tracking = "手部追蹤已中斷" if stale else f"手部追蹤 {fps:.0f} FPS"
-        self.text.put(img, tracking, (1676, 44), 20, LABEL if stale else INK, "lm")
+        self.text.put(img, tracking, (x_track + 56, 44), 20, LABEL if stale else INK, "lm")
         if info.get("rec") is not None:
             seconds = max(0, int(info["rec"]))
             cv2.circle(img, (544, 44), 7, RED, -1, cv2.LINE_AA)
@@ -189,8 +200,10 @@ class DashboardHud(Hud):
     def _operation(self, mapper, out, info, stale):
         if stale:
             return "影像中斷", "請確認相機連線，恢復後重新放入右手"
+        if info.get("stage") == "result":
+            return "本局結束", "按空白鍵或點「重新開始」，換下一位玩家"
         if info.get("stage") == "ready":
-            return "準備好了", "按空白鍵開始遊戲"
+            return "準備好了", "按空白鍵開始遊戲（2 分鐘）"
         if info.get("stage") == "calib" and not info.get("calib"):
             return "等待手部校正", "按 K 開始校正，或點跳過校正"
         if info.get("paused"):
@@ -213,34 +226,36 @@ class DashboardHud(Hud):
         return "手臂停住", "左手握拳開始跟隨，比食指調整視角"
 
     def _play_sidebar(self, img, mapper, out, info, stale):
-        x = 1352
+        x, right = self.SIDE_X, self.SIDE_R
         self.text.put(img, "目前操作", (x, 120), 16, LABEL, weight="regular")
         title, hint = self._operation(mapper, out, info, stale)
-        self.text.put(img, title, (x, 160), 36, weight="regular")
-        self._paragraph(img, hint, x, 222, 528, 22, MUTED, 34)
+        self.text.put(img, title, (x, 160), 30, weight="regular")
+        self._paragraph(img, hint, x, 214, right - x, 21, MUTED, 31)
         if mapper.grip_locked:
             self.text.put(img, "夾爪鎖定中 · G 解鎖", (x, 295), 17, LABEL)
-        cv2.line(img, (1320, 328), (1920, 328), INK, 2)
+        cv2.line(img, (self.CAMERA_WIDTH, 328), (self.WIDTH, 328), INK, 2)
         self.text.put(img, "手部偵測", (x, 360), 16, LABEL, weight="regular")
         for y, name, hand in ((415, "左手", mapper.left), (467, "右手", mapper.right)):
             detected = hand.present and not stale
             self.text.put(img, name, (x, y), 24, anchor="lm", weight="regular")
             status = "影像中斷" if stale else ("已偵測" if detected else "未偵測")
-            self.text.put(img, status, (1888, y), 24, INK if detected else MUTED, "rm")
-            marker = 1888 - self.text.size(status, 24)[0] - 24
+            self.text.put(img, status, (right, y), 24, INK if detected else MUTED, "rm")
+            marker = right - self.text.size(status, 24)[0] - 24
             cv2.rectangle(img, (marker, y - 7), (marker + 13, y + 6), RED if detected else DISABLED, -1)
-        cv2.line(img, (1320, 526), (1920, 526), INK, 2)
+        cv2.line(img, (self.CAMERA_WIDTH, 526), (self.WIDTH, 526), INK, 2)
         self.text.put(img, "快捷鍵", (x, 558), 16, LABEL, weight="regular")
-        space_label = "開始遊戲" if info.get("stage") == "ready" else ("繼續遊玩" if info.get("paused") else "暫停")
+        stage = info.get("stage")
+        space_label = {"ready": "開始遊戲", "result": "下一位玩家"}.get(
+            stage, "繼續遊玩" if info.get("paused") else "暫停")
         shortcuts = (("H", "回原位", "h"), ("R", "重新開始", "r"), ("O", "張開夾爪", "o"),
-                     ("空白", space_label, " "),
+                     ("空白鍵", space_label, " "),
                      ("P", "專業模式", "p"), ("Q", "離開", "q"))
         for i, (key_label, label, key) in enumerate(shortcuts):
             y = 602 + i * 62
             cv2.rectangle(img, (x, y), (x + 108, y + 42), INK, 2)
             self.text.put(img, key_label, (x + 54, y + 21), 20, anchor="cm", weight="regular")
             self.text.put(img, label, (x + 126, y + 21), 24, anchor="lm")
-            self.buttons.append((x, y, 1888, y + 42, ("key", key)))
+            self.buttons.append((x, y, right, y + 42, ("key", key)))
 
     def _flat_button(self, img, rect, label, action, enabled=True, size=20):
         x0, y0, x1, y1 = rect
@@ -252,23 +267,24 @@ class DashboardHud(Hud):
             self.buttons.append((*rect, action))
 
     def _parameters(self, img, info):
-        self.text.put(img, "參數調整", (1352, 134), 28, anchor="lm", weight="regular")
-        self._flat_button(img, (1720, 111, 1888, 157), "P  返回遊玩", ("key", "p"), size=20)
-        self.text.put(img, "按 − / ＋ 調整，自動儲存；紅字表示已修改", (1352, 180), 17, MUTED, "lm")
+        x, right = self.SIDE_X, self.SIDE_R
+        self.text.put(img, "參數調整", (x, 134), 28, anchor="lm", weight="regular")
+        self._flat_button(img, (right - 150, 111, right, 157), "P  返回遊玩", ("key", "p"), size=20)
+        self.text.put(img, "−／＋ 調整，自動儲存；紅字 = 已修改", (x, 180), 17, MUTED, "lm")
         rows = info.get("params") or []
         row_height = min(68, 744 // max(len(rows), 1))
         for i, (key, label, value, enabled, default) in enumerate(rows):
             y = 210 + i * row_height
-            self.text.put(img, label, (1352, y), 18, (LABEL if default else INK) if enabled else DISABLED)
+            self.text.put(img, label, (x, y), 18, (LABEL if default else INK) if enabled else DISABLED)
             bottom = y + row_height - 8
             top = y + 25
-            self._flat_button(img, (1352, top, 1398, bottom), "−", ("param", key, -1), enabled)
-            self._flat_button(img, (1842, top, 1888, bottom), "＋", ("param", key, 1), enabled)
-            self.text.put(img, value, (1620, (top + bottom) // 2), 20,
+            self._flat_button(img, (x, top, x + 46, bottom), "−", ("param", key, -1), enabled)
+            self._flat_button(img, (right - 46, top, right, bottom), "＋", ("param", key, 1), enabled)
+            self.text.put(img, value, ((x + right) // 2, (top + bottom) // 2), 20,
                           INK if enabled else DISABLED, "cm", "regular")
-        self._flat_button(img, (1352, 980, 1888, 1028), "全部恢復預設值", ("reset",))
+        self._flat_button(img, (x, 980, right, 1028), "全部恢復預設值", ("reset",))
         if not info.get("isaac_ok"):
-            self.text.put(img, "Isaac 未連線，灰色參數暫時無法調整", (1352, 1052), 16, LABEL, "lm")
+            self.text.put(img, "Isaac 未連線，灰色參數暫時無法調整", (x, 1052), 16, LABEL, "lm")
 
     def _paragraph(self, img, text, x, y, width, size, color, line_height):
         """Wrap CJK or Latin notices without spilling across the sidebar border."""
@@ -285,22 +301,36 @@ class DashboardHud(Hud):
             self.text.put(img, line, (x, y + i * line_height), size, color)
         return len(lines) * line_height
 
+    def _notice_height(self, subtitle, actions=()):
+        # Titles are short; arbitrary camera errors and instructions wrap below.
+        inner = self.CAMERA_WIDTH - 64 - 68
+        subtitle_lines = max(1, (self.text.size(subtitle, 22)[0] + inner - 1) // inner) if subtitle else 0
+        return 66 + 32 * subtitle_lines + (50 if actions else 0)
+
     def _notice(self, img, title, subtitle, y, accent=RED, actions=()):
         """A clear, camera-only notice; returns its bottom for stacking."""
-        x0, x1 = 32, 1288
-        # Titles are short; arbitrary camera errors and instructions wrap below.
-        subtitle_lines = max(1, (self.text.size(subtitle, 22)[0] + 1187) // 1188) if subtitle else 0
-        height = 66 + 32 * subtitle_lines + (50 if actions else 0)
+        x0, x1 = 32, self.CAMERA_WIDTH - 32
+        height = self._notice_height(subtitle, actions)
         cv2.rectangle(img, (x0, y), (x1, y + height), PAPER, -1)
         cv2.rectangle(img, (x0, y), (x1, y + height), INK, 2)
         cv2.rectangle(img, (x0, y), (x0 + 7, y + height), accent, -1)
         self.text.put(img, title, (x0 + 28, y + 20), 28, INK, weight="regular")
         if subtitle:
-            self._paragraph(img, subtitle, x0 + 28, y + 61, 1188, 22, MUTED, 32)
+            self._paragraph(img, subtitle, x0 + 28, y + 61, x1 - x0 - 68, 22, MUTED, 32)
         for i, (label, action) in enumerate(actions):
             x = x0 + 28 + i * 212
             self._flat_button(img, (x, y + height - 50, x + 200, y + height - 10), label, action)
         return y + height + 14
+
+    def _rude_banner(self, img):
+        """比中指：鏡頭畫面正中間，蓋在所有提示上面"""
+        x0, y0, x1, y1 = self.camera_rect
+        cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+        bw, bh = min(720, x1 - x0 - 32), 128
+        bx0, by0 = cx - bw // 2, cy - bh // 2
+        cv2.rectangle(img, (bx0, by0), (bx0 + bw, by0 + bh), PAPER, -1)
+        cv2.rectangle(img, (bx0, by0), (bx0 + bw, by0 + bh), RED, 6)
+        self.text.put(img, "請勿對著螢幕比中指", (cx, cy), 48, RED, "cm", "regular")
 
     def _notices(self, img, mapper, out, info, stale):
         y = 116
@@ -315,47 +345,116 @@ class DashboardHud(Hud):
         calib = info.get("calib")
         stage = info.get("stage")
         if stage == "calib" and calib is None:
-            self._notice(img, "開始前：校正手部", "右手依序張開、握拳，大約 7 秒", y, actions=(
-                ("開始校正（K）", ("calib", "start")), ("跳過校正", ("calib", "skip"))))
+            self._notice(img, "開始前：校正手部", "右手放進右邊的圓圈，按 K 開始；跟著圓圈上的指示張開、握拳，大約 7 秒",
+                         y, actions=(("開始校正（K）", ("calib", "start")), ("跳過校正", ("calib", "skip"))))
             return
         if stage == "ready":
-            self._notice(img, "準備好了！", "開始遊戲時會把物體放回原位並將分數歸零", y, actions=(
-                ("開始遊戲（空白）", ("game", "start")),))
+            self._notice(img, "準備好了！", "一局 2 分鐘：把桌上的禮物全部夾進籃子。開始時禮物放回原位、分數歸零", y,
+                         actions=(("開始遊戲（空白鍵）", ("game", "start")),))
+            return
+        if stage == "result":
+            self._result_card(img, info)
             return
         if calib:
-            step, phase, progress = calib["progress"]
-            status = "等待右手" if calib.get("waiting") else ("準備" if phase == "prep" else "量測中")
+            # 進度、手勢對不對畫在鏡頭畫面的圓圈上（_draw_calib_zone），這裡只寫這一步要做什麼
+            step = calib["progress"][0]
+            status = "把右手放進圓圈" if calib.get("waiting") else "量測中，保持不動"
             title = f"手部校正 {step + 1} / {calib.get('total', 2)} · {status}"
-            instruction = calib["instruction"]
-            if calib.get("warning"):
-                instruction += "　·　" + calib["warning"]
-            bottom = self._notice(img, title, instruction, y)
-            cv2.rectangle(img, (61, bottom - 25), (1258, bottom - 20), DISABLED, -1)
-            cv2.rectangle(img, (61, bottom - 25), (61 + round(1197 * float(np.clip(progress, 0, 1))), bottom - 20), RED, -1)
-            self._flat_button(img, (60, bottom, 260, bottom + 40), "跳過校正（K）", ("calib", "skip"))
-            y = bottom + 54
+            y = self._notice(img, title, calib["instruction"], y, actions=(("跳過校正（K）", ("calib", "skip")),))
         for key in ("notice", "flash"):
             if info.get(key):
                 y = self._notice(img, "操作提示", info[key], y, INK)
-        if not stale and out.home_progress > 0 and not calib:
-            self.text.put(img, f"回原位 {out.home_progress * 100:.0f}%", (660, 584), 32, PAPER, "cm", "regular")
         tut = info.get("tutorial")
         if tut:
             title = f"新手教學 {tut['index']} / {tut['total']} · {tut['title']}"
             actions = () if tut["done"] else (("跳過教學（T）", ("tutorial", "skip")),)
-            self._notice(img, title, tut["hint"], max(y, 890), INK, actions)
-        elif not stale and info.get("isaac_ok") and not info.get("paused") and not calib:
-            telem = info.get("telem") or {}
-            message = None
-            if telem.get("attached") or (telem.get("game") or {}).get("held"):
-                message = "夾住了！張開手就放下"
-            elif telem.get("assist_block"):
-                message = "沒夾好：手張開再夾一次"
-            elif telem.get("grab_ready"):
-                message = "可以夾了：握拳！"
-            elif telem.get("grab_above"):
-                message = "再往下一點，套住物體才能夾"
-            elif telem.get("slow", 1.0) < 0.9:
-                message = "靠近物體：手臂放慢"
-            if message:
-                self._notice(img, "夾取提示", message, max(y, 930), INK)
+            # 遊玩模式放在鏡頭畫面下方；專業模式下方是夾爪 / 手臂速度面板，改放上方
+            bottom_y = self.VIDEO_BOTTOM - 16 - self._notice_height(tut["hint"], actions)
+            self._notice(img, title, tut["hint"], y if info.get("mode") == "pro" else max(y, bottom_y), INK, actions)
+
+    @staticmethod
+    def _grab_hint(info):
+        """夾取提示（狀態列最右邊那格）；教學中不顯示（教學那一行已經在講同一件事）"""
+        if info.get("tutorial") or not info.get("isaac_ok") or info.get("paused") or info.get("calib") \
+                or info.get("camera_stale") or info.get("camera_error") or info.get("stage") != "play":
+            return None
+        telem = info.get("telem") or {}
+        if telem.get("attached") or (telem.get("game") or {}).get("held"):
+            return "夾住了！張開手就放下"
+        if telem.get("assist_block"):
+            return "沒夾好：手張開再夾一次"
+        if telem.get("grab_ready"):
+            return "可以夾了：握拳！"
+        if telem.get("grab_above"):
+            return "再往下一點才能夾"
+        if telem.get("slow", 1.0) < 0.9:
+            return "靠近物體：手臂放慢"
+        return None
+
+    # ---- 一局遊戲 -------------------------------------------------------
+    def _status_strip(self, img, info):
+        """鏡頭下方：剩餘時間 / 分數 / 每個禮物放進籃子了沒有"""
+        y0, y1 = self.VIDEO_BOTTOM, self.HEIGHT
+        cy = (y0 + y1) // 2
+        cv2.line(img, (0, y0), (self.CAMERA_WIDTH, y0), INK, 2)
+        telem = info.get("telem") if info.get("isaac_ok") else None
+        game = (telem or {}).get("game") or {}
+        stage, state = info.get("stage"), game.get("state")
+        duration = float(game.get("duration") or 120)
+        if state == "playing" and stage == "play":
+            left = max(float(game.get("time_left") or 0), 0)
+            label, clock = "剩餘時間", int(np.ceil(left))
+            urgent = left <= 10
+        else:
+            result = info.get("result") or game.get("result") or {}
+            label = {"result": "本局結束", "ready": "準備開始"}.get(stage, "練習中（不計時）")
+            clock = int(np.ceil(result.get("time_used", duration))) if stage == "result" else int(duration)
+            urgent = False
+        cells = (360, 300, 500)                         # 時間 / 分數 / 禮物 / 夾取提示
+        self.text.put(img, label, (32, y0 + 30), 16, LABEL, weight="regular")
+        self.text.put(img, f"{clock // 60}:{clock % 60:02d}", (32, cy + 18), 60, RED if urgent else INK, "lm",
+                      "regular")
+        cv2.line(img, (cells[0], y0), (cells[0], y1), INK, 2)
+        total = int(game.get("total") or len(game.get("objects") or ()) or 0)
+        x = cells[0] + 32
+        self.text.put(img, "放進籃子", (x, y0 + 30), 16, LABEL, weight="regular")
+        score = game.get("score", 0) if game else 0
+        self.text.put(img, f"{score} / {total}" if total else "—", (x, cy + 18), 60, INK, "lm", "regular")
+        x = cells[0] + cells[1]
+        cv2.line(img, (x, y0), (x, y1), INK, 2)
+        x += 32
+        self.text.put(img, "禮物", (x, y0 + 30), 16, LABEL, weight="regular")
+        scored = set(game.get("scored") or ())
+        for obj in game.get("objects") or ():
+            name = OBJECT_NAMES.get(obj["name"], obj["name"])
+            color = tuple(int(v * 255) for v in reversed(obj.get("color") or (0.5, 0.5, 0.5)))
+            done = obj["name"] in scored
+            cv2.rectangle(img, (x, cy + 4), (x + 26, cy + 30), color, -1)
+            cv2.rectangle(img, (x, cy + 4), (x + 26, cy + 30), INK, 2)
+            self.text.put(img, name + (" ✓" if done else ""), (x + 38, cy + 17), 26, INK if done else MUTED, "lm",
+                          "regular" if done else "light")
+            x += 38 + self.text.size(name + " ✓", 26)[0] + 36
+        x = sum(cells)
+        cv2.line(img, (x, y0), (x, y1), INK, 2)
+        hint = self._grab_hint(info)
+        self.text.put(img, "夾取提示", (x + 32, y0 + 30), 16, LABEL, weight="regular")
+        self.text.put(img, hint or "—", (x + 32, cy + 17), 26 if hint else 22, INK if hint else DISABLED, "lm",
+                      "regular" if hint else "light")
+
+    def _result_card(self, img, info):
+        """結果畫面：鏡頭畫面中間的大卡片 + 「重新開始（換下一位）」"""
+        title, lines, stars = result_text(info.get("result") or {})
+        w, h = 760, 420
+        x0 = (self.CAMERA_WIDTH - w) // 2
+        y0 = (self.HEADER + self.VIDEO_BOTTOM) // 2 - h // 2
+        cx = x0 + w // 2
+        cv2.rectangle(img, (x0, y0), (x0 + w, y0 + h), PAPER, -1)
+        cv2.rectangle(img, (x0, y0), (x0 + w, y0 + h), INK, 3)
+        cv2.rectangle(img, (x0, y0), (x0 + w, y0 + 10), RED, -1)
+        self.text.put(img, title, (cx, y0 + 70), 52, INK, "cm", "regular")
+        self.text.put(img, stars, (cx, y0 + 150), 56, RED, "cm", "regular")
+        for k, line in enumerate(lines):
+            self.text.put(img, line, (cx, y0 + 222 + 40 * k), 28 if k == 0 else 22, INK if k == 0 else MUTED, "cm",
+                          "regular" if k == 0 else "light")
+        self._flat_button(img, (cx - 210, y0 + h - 86, cx + 210, y0 + h - 30), "重新開始（換下一位）· 空白鍵",
+                          ("game", "next"), size=24)

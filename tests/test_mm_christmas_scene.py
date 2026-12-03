@@ -127,9 +127,9 @@ def test_ribbons_inherit_live_object_motion_without_overriding_it(scene):
 def test_tree_stars_fit_default_game_camera_with_top_margin(scene):
     stage, table, goal, objects = scene
     theme.apply_christmas_scene(stage, table, goal, objects)
-    target = Gf.Vec3d(.5, 0, .24)
-    elevation = math.radians(15)
-    eye = target + Gf.Vec3d(1.6 * math.cos(elevation), 0, 1.6 * math.sin(elevation))
+    target = Gf.Vec3d(.54, 0, .39)                        # 桌面上方 27 cm，仰角 8°、距離 1.8 m
+    elevation = math.radians(8)
+    eye = target + Gf.Vec3d(1.8 * math.cos(elevation), 0, 1.8 * math.sin(elevation))
     view = Gf.Matrix4d().SetLookAt(eye, target, Gf.Vec3d(0, 0, 1))
     half_width = 20.955 / (2 * 18.0)  # game camera aperture / focal length
     half_height = half_width * 9 / 16
@@ -144,3 +144,87 @@ def test_tree_stars_fit_default_game_camera_with_top_margin(scene):
                     assert camera[2] < 0
                     assert abs(camera[0] / -camera[2] / half_width) < .97
                     assert abs(camera[1] / -camera[2] / half_height) < .97
+
+
+def test_village_stays_below_every_orbit_camera_and_has_no_physics(scene):
+    stage, table, goal, objects = scene
+    theme.apply_christmas_scene(stage, table, goal, objects)
+    village = stage.GetPrimAtPath(theme.VILLAGE_ROOT)
+    assert village and stage.GetPrimAtPath(theme.TRAIN_PATH)
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_])
+    center = Gf.Vec2d(.5, 0)
+    gprims = [p for p in Usd.PrimRange(village) if p.IsA(UsdGeom.Gprim)]
+    assert 4.5 * math.cos(math.radians(8)) < theme.CAMERA_CLEAR_RADIUS - .1   # MY_ORBIT_DIST_RANGE 最遠 4.5 m
+    assert len(gprims) > 300
+    for prim in gprims:
+        assert not prim.HasAPI(UsdPhysics.CollisionAPI) and not prim.HasAPI(UsdPhysics.RigidBodyAPI)
+        bound = cache.ComputeWorldBound(prim)
+        hi = bound.ComputeAlignedBox().GetMax()
+        # Nearest horizontal distance from the orbit centre, sampled on the oriented (rotated house) box.
+        lo_l, hi_l = bound.GetRange().GetMin(), bound.GetRange().GetMax()
+        matrix = bound.GetMatrix()
+        reach = min(math.hypot(*(matrix.Transform(Gf.Vec3d(lo_l[0] + (hi_l[0] - lo_l[0]) * i / 4,
+                                                             lo_l[1] + (hi_l[1] - lo_l[1]) * j / 4, lo_l[2]))
+                                 - Gf.Vec3d(center[0], center[1], 0))[:2])
+                    for i in range(5) for j in range(5))
+        if reach < theme.CAMERA_CLEAR_RADIUS:   # the orbit camera (up to 4.5 m, 8 degrees up) passes above it
+            camera_z = .29 + reach * math.tan(math.radians(8))
+            assert hi[2] < camera_z - .15, prim.GetPath()
+
+
+def test_train_animation_writes_only_the_theme_layer(scene):
+    stage, table, goal, objects = scene
+    layer = theme.apply_christmas_scene(stage, table, goal, objects)
+    root = stage.GetRootLayer().ExportToString()
+    assert theme.animate_christmas_scene(stage, 10.0)
+    attr = stage.GetPrimAtPath(theme.TRAIN_PATH).GetAttribute("xformOp:rotateZ")
+    assert attr.Get() == pytest.approx(10.0 * theme.TRAIN_SPEED_DEG % 360)
+    assert attr.GetPropertyStack()[0].layer == layer
+    assert stage.GetRootLayer().ExportToString() == root
+    theme.clear_christmas_scene(stage)
+    assert not theme.animate_christmas_scene(stage, 11.0)
+
+
+def test_score_gifts_on_table_front_light_up_only_in_the_theme_layer(scene):
+    stage, table, goal, objects = scene
+    layer = theme.apply_christmas_scene(stage, table, goal, objects)
+    root = stage.GetRootLayer().ExportToString()
+
+    def lit():
+        out = []
+        for i in range(len(objects)):
+            on = UsdGeom.Imageable(stage.GetPrimAtPath(f"{theme.SCORE_ROOT}/Gift{i}/On")).ComputeVisibility()
+            off = UsdGeom.Imageable(stage.GetPrimAtPath(f"{theme.SCORE_ROOT}/Gift{i}/Off")).ComputeVisibility()
+            assert (on == UsdGeom.Tokens.invisible) != (off == UsdGeom.Tokens.invisible)
+            out.append(on != UsdGeom.Tokens.invisible)
+        return out
+
+    assert lit() == [False] * len(objects)
+    for i in range(len(objects)):          # on the front fascia, below the table top, left to right on screen
+        box = UsdGeom.Imageable(stage.GetPrimAtPath(f"{theme.SCORE_ROOT}/Gift{i}/Off/Box"))
+        bound = box.ComputeWorldBound(Usd.TimeCode.Default(), UsdGeom.Tokens.default_).ComputeAlignedRange()
+        assert bound.GetMin()[0] >= table["max"][0] - 1e-6 and bound.GetMax()[2] < table["z"]
+        assert bound.GetMin()[1] > table["min"][1] and bound.GetMax()[1] < table["max"][1]
+    assert theme.show_score(stage, {1}, len(objects))
+    assert lit() == [i == 1 for i in range(len(objects))]
+    attr = UsdGeom.Imageable(stage.GetPrimAtPath(f"{theme.SCORE_ROOT}/Gift1/On")).GetVisibilityAttr()
+    assert attr.GetPropertyStack()[0].layer == layer
+    assert stage.GetRootLayer().ExportToString() == root
+    assert theme.show_score(stage, set(), len(objects))
+    assert lit() == [False] * len(objects)
+
+
+def test_sky_dome_and_wood_floor_use_valid_painted_textures(scene, tmp_path):
+    stage, table, goal, objects = scene
+    theme.apply_christmas_scene(stage, table, goal, objects)
+    dome = UsdLux.DomeLight(stage.GetPrimAtPath(theme.THEME_ROOT + "/Sky"))
+    path = dome.GetTextureFileAttr().Get().path
+    assert Path(path).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    small = theme.write_sky_texture(str(tmp_path / "sky.png"), width=256)
+    data = Path(small).read_bytes()
+    assert data[12:16] == b"IHDR" and int.from_bytes(data[16:20], "big") == 256
+    floor = Path(theme.write_floor_texture(str(tmp_path / "floor.png"), size=200)).read_bytes()
+    assert int.from_bytes(floor[16:20], "big") == 200
+    mesh = UsdGeom.Mesh(stage.GetPrimAtPath(theme.THEME_ROOT + "/WoodFloor"))
+    assert UsdGeom.PrimvarsAPI(mesh).GetPrimvar("st").Get()[2] == Gf.Vec2f(50 / theme.FLOOR_TILE, 50 / theme.FLOOR_TILE)
+    assert not mesh.GetPrim().HasAPI(UsdPhysics.CollisionAPI)

@@ -138,6 +138,20 @@ class TextRenderer:
         _blit(img, self._render(text, size, color, weight), x, y)
 
 
+# 物體的中文名稱（同 isaac_dashboard.OBJECT_NAMES；Isaac 端的 Python 不 import 這個檔案）
+OBJECT_NAMES = {"cube": "方塊", "cylinder": "圓柱", "bar": "長條"}
+
+
+def result_text(result):
+    """一局的結果畫面文字：(標題, [主要的一行, 補充], 星星)。一個禮物一顆星"""
+    score, total = int(result.get("score", 0)), int(result.get("total", 0)) or 3
+    all_in = result.get("reason") == "all"
+    title = "全部完成！" if all_in else "時間到！"
+    extra = (f"只用了 {float(result.get('time_used', 0)):.1f} 秒" if all_in else
+             "再快一點就能全部夾完！" if score else "多練習幾次就會了！")
+    return title, [f"放進籃子 {score} / {total} 個禮物", extra], "★" * score + "☆" * max(total - score, 0)
+
+
 def _ascii(text):
     return text.encode("ascii", "replace").decode()
 
@@ -211,14 +225,18 @@ class Hud:
         cv2.addWeighted(overlay, PANEL_ALPHA, frame, 1.0 - PANEL_ALPHA, 0, dst=frame)
 
         r, l = mapper.right, mapper.left
-        if info.get("stage") not in ("calib", "ready"):   # 開場（校正 / 等開始）手臂不動，不用叫人把手放進圓圈
+        if info.get("calib") or info.get("stage") == "calib":
+            self._draw_calib_zone(frame, mapper, info.get("calib"), w, h, s)
+        elif info.get("stage") not in ("ready", "result"):        # 等開始 / 結果：手臂不動，不用叫人把手放進圓圈
             self._draw_home_zones(frame, mapper, w, h, s)
         if l.landmarks is not None:
             col = SAGE if l.mode == LEFT_CLUTCH else (MIST if l.mode == LEFT_CAMERA else STONE)
             self._draw_skeleton(frame, l.landmarks, col, s)
         if r.landmarks is not None:
             self._draw_skeleton(frame, r.landmarks, SAGE if out.clutch else IVORY, s)
-            if self.cfg.arm_mode == "rate":
+            if info.get("calib") or info.get("stage") == "calib":
+                pass                                        # 校正中手臂不動，不畫搖桿（只看校正的圓圈）
+            elif self.cfg.arm_mode == "rate":
                 self._draw_arm_stick(frame, mapper, out, w, h, s)
             elif pro:
                 self._draw_right_marker(frame, mapper, out, w, h, s)
@@ -232,6 +250,8 @@ class Hud:
         if telem and pro:
             self._draw_minimap(frame, telem, self._minimap_rect(w, h, s), s)
         self._draw_center_messages(frame, out, info, w, h, s)
+        if out.rude:
+            self._draw_rude(frame, w, h, s)
         if not pro:
             return frame
         side = int(SIDE_W * s)
@@ -298,6 +318,59 @@ class Hud:
             self.text.put(img, label, (center[0], center[1] - radius - 20 * s), 22 * s, col, "cm", weight="regular")
             if palm is not None and dwell <= 0:              # 手在畫面裡、還沒到圓圈：畫一條線指過去
                 cv2.arrowedLine(img, _pt(palm), _pt(center), col, max(2, int(3 * s)), cv2.LINE_AA, tipLength=0.08)
+
+    def _draw_calib_zone(self, img, mapper, calib, w, h, s):
+        """校正：右手放進右邊的圓圈（跟教學 / 遊戲同一個位置）。圓圈上方寫這一步要擺的手勢，
+        手在圓圈裡外圈就開始跑，跑滿 = 這一步量完；下方即時回饋手勢對不對、還剩幾秒。calib = None：還沒按 K"""
+        center, radius = mapper.home_px("right", w, h)
+        c, R = _pt(center), int(radius)
+        r = mapper.right
+        waiting = calib is None or calib.get("waiting", True)
+        col = SAND if waiting else SAGE
+        if not waiting:
+            ring = int(R + 12 * s)
+            cv2.circle(img, c, ring, SHADE, max(6, int(11 * s)), cv2.LINE_AA)
+            cv2.ellipse(img, c, (ring, ring), -90, 0, 360 * float(np.clip(calib.get("step_progress", 0), 0, 1)),
+                        SAGE, max(5, int(9 * s)), cv2.LINE_AA)
+        cv2.circle(img, c, R, SHADE, max(4, int(7 * s)), cv2.LINE_AA)
+        cv2.circle(img, c, R, col, max(2, int(4 * s)), cv2.LINE_AA)
+        if calib is None:
+            title, pose = "右手放這裡", "open"
+        else:
+            step = calib["progress"][0]
+            pose = calib.get("pose", "open")
+            title = f"{step + 1} / {calib.get('total', 2)}　{calib.get('pose_text', calib.get('instruction', ''))}"
+        self._tag(img, title, (c[0], c[1] - R - int(40 * s)), 30 * s, col)
+        if calib is None:
+            status, status_col = "按 K 開始校正", IVORY
+        elif waiting:
+            status, status_col = "把右手放進圓圈就開始", IVORY
+        elif calib.get("pose_ok") is False:
+            status = "手指再張開一點" if pose == "open" else "再握緊一點（大拇指包住）"
+            status_col = CLAY
+        else:
+            status, status_col = f"很好，保持不動　{max(0, math.ceil(calib.get('remaining', 0)))}", SAGE
+        y = c[1] + R + int(38 * s)
+        self._tag(img, status, (c[0], y), 24 * s, status_col)
+        if calib and calib.get("warning"):
+            self._tag(img, calib["warning"], (c[0], y + int(42 * s)), 20 * s, CLAY)
+        if waiting and r.present and r.palm_px is not None \
+                and np.linalg.norm(np.asarray(r.palm_px) - center) > radius:      # 手在畫面裡、還沒進圓圈：指過去
+            cv2.arrowedLine(img, _pt(r.palm_px), c, col, max(2, int(3 * s)), cv2.LINE_AA, tipLength=0.08)
+        elif waiting:
+            cv2.drawMarker(img, c, col, cv2.MARKER_CROSS, int(22 * s), max(2, int(3 * s)), cv2.LINE_AA)
+
+    def _tag(self, img, text, center, size, col):
+        """畫面上的字加一塊半透明深色底（亮的背景、紅字也看得清楚）；不會超出畫面左右"""
+        tw, th = self.text.size(text, size, "regular")
+        pad = max(4, int(size * 0.4))
+        cx = int(np.clip(center[0], tw / 2 + pad, img.shape[1] - tw / 2 - pad))
+        x0, y0 = max(cx - tw // 2 - pad, 0), max(int(center[1] - th / 2 - pad * 0.6), 0)
+        x1, y1 = min(cx + tw // 2 + pad, img.shape[1]), min(int(center[1] + th / 2 + pad * 0.6), img.shape[0])
+        if x1 > x0 and y1 > y0:
+            roi = img[y0:y1, x0:x1]
+            roi[:] = (roi * 0.25 + np.array(SHADE) * 0.75).astype(img.dtype)
+        self.text.put(img, text, (cx, center[1]), size, col, "cm", weight="regular")
 
     def _draw_right_marker(self, img, mapper, out, w, h, s):
         """手掌中心 + 深度圈；離合時畫起點與連線"""
@@ -504,23 +577,25 @@ class Hud:
             self.text.put(img, f"錄影 {secs // 60}:{secs % 60:02d}（V 停止）", (x + int(14 * s), y), 16 * s, CLAY, "lm",
                           weight="regular")
         game = ((info.get("telem") or {}).get("game")) or {}
-        if game.get("state") == "playing":
-            secs = int(game.get("elapsed", 0.0))
-            self.text.put(img, f"{secs // 60}:{secs % 60:02d}", (w - int(18 * s), y), 22 * s, IVORY, "rm",
-                          weight="regular")
-            self.text.put(img, f"分數  {game.get('score', 0)}", (w - int(110 * s), y), 22 * s, SAND, "rm",
-                          weight="regular")
+        if game.get("state") in ("playing", "finished", "practice"):
+            if game["state"] == "practice":
+                clock, col = "練習", STONE
+            else:
+                left = int(np.ceil(max(float(game.get("time_left", 0.0)), 0.0)))
+                clock, col = f"剩 {left // 60}:{left % 60:02d}", CLAY if left <= 10 else IVORY
+            self.text.put(img, clock, (w - int(18 * s), y), 22 * s, col, "rm", weight="regular")
+            total = game.get("total")
+            self.text.put(img, f"分數  {game.get('score', 0)}" + (f" / {total}" if total else ""),
+                          (w - int(130 * s), y), 22 * s, SAND, "rm", weight="regular")
             if game.get("held"):
-                self.text.put(img, f"夾著 {game['held']}", (w - int(240 * s), y), 16 * s, ROSE, "rm")
+                self.text.put(img, f"夾著 {game['held']}", (w - int(280 * s), y), 16 * s, ROSE, "rm")
 
     def _draw_bottom_bar(self, img, info, w, h, s, pro=True):
         y = h - int(18 * s)
         if pro:
-            hint = "空白 暫停　H 回原位　C 視角　R 重來　O 張開　G 鎖夾爪　K 校正　V 錄影　T 教學　P 模式　Q 離開"
-            if w / s >= 1200:                                # 16:9 才放得下
-                hint += "　·　雙手張開舉高 = 回原位"
+            hint = "空白鍵 暫停　H 回原位　C 視角　R 重來　O 張開　G 鎖夾爪　K 校正　V 錄影　T 教學　P 模式　Q 離開"
         else:
-            hint = "H 回原位　R 重來　O 張開夾爪　T 教學　空白 暫停　P 專業模式　Q 離開"
+            hint = "H 回原位　R 重來　O 張開夾爪　T 教學　空白鍵 暫停　P 專業模式　Q 離開"
         self.text.put(img, hint, (int(16 * s), y), 14 * s, IVORY, "lm")
         telem = info.get("telem")
         if telem and pro:
@@ -657,6 +732,16 @@ class Hud:
         self.text.put(img, "手離鏡頭太遠，靠近一點", (cx, y0 + int(22 * s)), 22 * s, CLAY, "cm", weight="regular")
         self.text.put(img, "手在畫面上太小，快要抓不到了", (cx, y0 + int(48 * s)), 14 * s, IVORY, "cm")
 
+    def _draw_rude(self, img, w, h, s):
+        """比中指：相機畫面正中間，蓋在所有提示上面"""
+        bw, bh = int(560 * s), int(96 * s)
+        x0, y0 = w // 2 - bw // 2, h // 2 - bh // 2
+        overlay = img.copy()
+        cv2.rectangle(overlay, (x0, y0), (x0 + bw, y0 + bh), BG, -1)
+        cv2.addWeighted(overlay, 0.92, img, 0.08, 0, dst=img)
+        cv2.rectangle(img, (x0, y0), (x0 + bw, y0 + bh), CLAY, max(2, int(3 * s)), cv2.LINE_AA)
+        self.text.put(img, "請勿對著螢幕比中指", (w // 2, h // 2), 36 * s, CLAY, "cm", weight="regular")
+
     def _draw_intro(self, img, title, lines, buttons, w, h, s):
         """開場流程的提示框（畫面中間）：標題 + 說明 + 一排按鈕 [(文字, action), ...]，第一個是主要按鈕"""
         bw, pad = int(480 * s), int(18 * s)
@@ -686,34 +771,28 @@ class Hud:
         stage = info.get("stage")
         if stage == "calib" and calib is None:
             self._draw_intro(img, "開始前：校正手部",
-                             ["右手依序張開、握拳，大約 7 秒"],
+                             ["右手放進右邊的圓圈，跟著指示張開、握拳，大約 7 秒"],
                              [("按 K 開始校正", ("calib", "start")), ("跳過校正", ("calib", "skip"))], w, h, s)
             self._draw_status(img, info, c, s)
             return
         if stage == "ready":
             self._draw_intro(img, "準備好了！",
-                             ["物體會放回原位、分數歸零", "想再看一次教學可以按 T"],
+                             ["一局 2 分鐘：把桌上的禮物全部夾進籃子", "想再看一次教學可以按 T"],
                              [("按空白鍵開始遊戲", ("game", "start"))], w, h, s)
             self._draw_status(img, info, c, s)
             return
+        if stage == "result":
+            title, lines, stars = result_text(info.get("result") or {})
+            self._draw_intro(img, f"{title}　{stars}", lines,
+                             [("重新開始（換下一位）", ("game", "next"))], w, h, s)
+            self._draw_status(img, info, c, s)
+            return
         if calib is not None:
-            step, phase, prog = calib["progress"]
-            R = int(60 * s)
-            col = MAUVE if phase == "prep" else SAGE
-            cv2.circle(img, c, R, STONE, max(1, int(2 * s)), cv2.LINE_AA)
-            cv2.ellipse(img, c, (R, R), -90, 0, 360 * prog, col, max(3, int(6 * s)), cv2.LINE_AA)
-            self.text.put(img, f"{step + 1}/{calib.get('total', 2)}", c, 26 * s, col, "cm", weight="regular")
-            self.text.put(img, calib["instruction"], (c[0], c[1] + R + int(30 * s)), 24 * s, IVORY, "cm",
-                          weight="regular")
-            phase_text = "把右手舉到鏡頭前，看到手就開始" if calib.get("waiting") else \
-                ("準備..." if phase == "prep" else "量測中，保持不動")
-            self.text.put(img, phase_text, (c[0], c[1] + R + int(62 * s)), 18 * s, col, "cm")
+            # 圓圈、進度、手勢回饋畫在右手的圓圈上（_draw_calib_zone）；這裡只有說明和跳過鈕
+            self.text.put(img, calib["instruction"], (c[0], h - int(150 * s)), 24 * s, IVORY, "cm", weight="regular")
             bw2, bh2 = int(150 * s), int(32 * s)                  # 跳過：用原本的校正（沒校正過 = 預設值）
-            by = c[1] + R + int(86 * s)
+            by = h - int(122 * s)
             self._button(img, (c[0] - bw2 // 2, by, c[0] + bw2 // 2, by + bh2), "跳過校正（K）", ("calib", "skip"), s)
-            if calib.get("warning"):
-                self.text.put(img, calib["warning"], (c[0], c[1] - R - int(26 * s)), 20 * s, CLAY, "cm",
-                              weight="regular")
             return
         telem = info.get("telem") or {}
         grab = None
@@ -732,11 +811,6 @@ class Hud:
             self.text.put(img, grab[0], (c[0], h - int(280 * s)), 26 * s, grab[1], "cm", weight="regular")
         elif telem.get("slow", 1.0) < 0.9:
             self.text.put(img, "靠近物體：手臂放慢", (c[0], h - int(280 * s)), 20 * s, STONE, "cm")
-        if out.home_progress > 0:
-            R = int(54 * s)
-            cv2.circle(img, c, R, STONE, max(1, int(2 * s)), cv2.LINE_AA)
-            cv2.ellipse(img, c, (R, R), -90, 0, 360 * out.home_progress, MAUVE, max(3, int(6 * s)), cv2.LINE_AA)
-            self.text.put(img, "回原位", c, 22 * s, MAUVE, "cm", weight="regular")
 
         self._draw_status(img, info, c, s)
 
