@@ -34,7 +34,7 @@ from sound_fx import GameCues, Sound
 from display_layout import parse_geometry
 from gesture_logic import (CALIB_PATH, LEFT_CAMERA, LEFT_CLUTCH, Calibration, CalibrationSession, ControlOutput,
                            GestureMapper, MapperConfig)
-from tuning import MODE_PRO, Tuning
+from tuning import MODE_PRO, PAGES, Tuning, dance_view
 from tutorial import Tutorial
 
 WINDOW = "MM Gesture Control"      # 視窗標題會加上實際用的後端，例如「MM Gesture Control - MediaPipe」
@@ -351,11 +351,14 @@ def main():
                 start_tutorial()
 
     def end_tutorial(reason):
-        """教學完成 / 跳過：等玩家按空白鍵才開始遊戲"""
+        """教學完成 / 跳過：等玩家按空白鍵才開始遊戲。手臂回到初始角度、視角回到初始視角（跟 H 一樣），
+        右手要先放回圓圈才重新起算"""
         nonlocal stage
         tutorial.stop()
         stage = "ready"
-        print(f"[教學] {reason}，按空白鍵開始遊戲")
+        link.fire(proto.EVENT_HOME)
+        mapper.home()
+        print(f"[教學] {reason}，手臂和視角回到初始位置，按空白鍵開始遊戲")
 
     def start_game():
         """物體放回原位、分數歸零，開始一局（教學時的分數不算）"""
@@ -475,6 +478,14 @@ def main():
                 elif action[0] == "reset":
                     tuning.reset(cfg, MapperConfig(), mapper, link.telem if link.connected else None)
                     print("[參數] 全部恢復預設值")
+                elif action[0] == "page":
+                    tuning.set_page(action[1])
+                elif action == ("dance", "start"):
+                    link.fire(proto.EVENT_DANCE_START)
+                elif action == ("dance", "write"):
+                    link.fire(proto.EVENT_WRITE_START)
+                elif action == ("dance", "stop"):
+                    link.fire(proto.EVENT_DANCE_STOP)
                 elif action == ("calib", "start") and calib is None:
                     toggle_calib()
                 elif action == ("calib", "skip"):
@@ -555,6 +566,10 @@ def main():
                     "result": result,
                     "mode": tuning.mode,
                     "params": tuning.rows(cfg, link.telem if link.connected else None, default_cfg)
+                    if tuning.mode == MODE_PRO else None,
+                    "page": tuning.page, "pages": PAGES,
+                    "dance": dance_view(link.telem if link.connected else None) if tuning.mode == MODE_PRO else None,
+                    "dance_rows": tuning.rows(cfg, link.telem if link.connected else None, default_cfg, page="dance")
                     if tuning.mode == MODE_PRO else None,
                 }
                 shown = hud.draw(frame.copy(), mapper, out, info)

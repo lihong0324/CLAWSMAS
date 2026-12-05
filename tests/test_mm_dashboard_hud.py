@@ -219,3 +219,27 @@ def test_middle_finger_warning_in_center_of_camera(scene):
     org = dict(labels)["請勿對著螢幕比中指"]
     x0, y0, x1, y1 = hud.camera_rect
     assert org == ((x0 + x1) // 2, (y0 + y1) // 2)
+
+
+def test_pro_dance_page_tabs_and_test_buttons(scene):
+    hud, mapper, out = scene
+    pages = (("params", "參數"), ("dance", "手臂跳舞"))
+
+    def actions(dance, isaac_ok=True):
+        info = {"mode": "pro", "isaac_ok": isaac_ok, "page": "dance", "pages": pages, "params": [],
+                "dance": dance, "dance_rows": [("dance_style", "一局結束時表演", "輪流", isaac_ok, None)]}
+        hud.draw(np.zeros((720, 1280, 3), np.uint8), mapper, out, info)
+        return [b[4] for b in hud.buttons]
+
+    idle = {"state": "idle", "move": None, "move_t": 0.0, "move_sec": 8.0, "loop_t": 0.0, "loop_sec": 16.0,
+            "moves": (("搖擺拍手", "a"), ("畫 8 字", "b"))}
+    got = actions(idle)
+    assert ("page", "params") in got and ("page", "dance") not in got   # 目前這一頁不用再按
+    assert ("dance", "start") in got and ("dance", "write") in got and ("param", "rate_speed", 1) not in got
+    assert ("param", "dance_style", 1) in got                            # 一局結束時表演什麼
+    got = actions(dict(idle, state="test", style="dance", move=1, move_t=2.0, loop_t=10.0))
+    assert ("dance", "stop") in got and ("dance", "start") not in got
+    got = actions(dict(idle, state="test", style="write", text="Miis Lab", letter=3, done=False, progress=0.5))
+    assert ("dance", "stop") in got and ("dance", "write") not in got
+    got = actions(dict(idle, state="off"), isaac_ok=False)                # 沒連線：不能試
+    assert ("dance", "start") not in got and ("dance", "write") not in got and ("dance", "stop") not in got

@@ -268,13 +268,25 @@ class DashboardHud(Hud):
 
     def _parameters(self, img, info):
         x, right = self.SIDE_X, self.SIDE_R
-        self.text.put(img, "參數調整", (x, 134), 28, anchor="lm", weight="regular")
+        self.text.put(img, "專業模式", (x, 134), 28, anchor="lm", weight="regular")
         self._flat_button(img, (right - 150, 111, right, 157), "P  返回遊玩", ("key", "p"), size=20)
-        self.text.put(img, "−／＋ 調整，自動儲存；紅字 = 已修改", (x, 180), 17, MUTED, "lm")
+        pages = info.get("pages") or (("params", "參數"),)
+        page = info.get("page", "params")
+        tab_w = (right - x) // len(pages)
+        for i, (name, label) in enumerate(pages):
+            rect = (x + i * tab_w, 170, x + (i + 1) * tab_w - (0 if i == len(pages) - 1 else 8), 210)
+            if name == page:                        # 目前這一頁：實心
+                cv2.rectangle(img, rect[:2], rect[2:], INK, -1)
+                self.text.put(img, label, ((rect[0] + rect[2]) // 2, 190), 20, PAPER, "cm", "regular")
+            else:
+                self._flat_button(img, rect, label, ("page", name))
+        if page == "dance":
+            self._dance_page(img, info)
+            return
         rows = info.get("params") or []
         row_height = min(68, 744 // max(len(rows), 1))
         for i, (key, label, value, enabled, default) in enumerate(rows):
-            y = 210 + i * row_height
+            y = 226 + i * row_height
             self.text.put(img, label, (x, y), 18, (LABEL if default else INK) if enabled else DISABLED)
             bottom = y + row_height - 8
             top = y + 25
@@ -285,6 +297,89 @@ class DashboardHud(Hud):
         self._flat_button(img, (x, 980, right, 1028), "全部恢復預設值", ("reset",))
         if not info.get("isaac_ok"):
             self.text.put(img, "Isaac 未連線，灰色參數暫時無法調整", (x, 1052), 16, LABEL, "lm")
+        else:
+            self.text.put(img, "−／＋ 調整，自動儲存；紅字 = 已修改", (x, 1052), 16, MUTED, "lm")
+
+    def _dance_page(self, img, info):
+        """手臂跳舞頁：一局結束時表演什麼（跳舞 / 寫字）、試跳 / 試寫，看目前跳到哪一段、寫到哪個字"""
+        x, right = self.SIDE_X, self.SIDE_R
+        view = info.get("dance") or {"state": "off", "moves": ()}
+        state = view["state"]
+        connected = state != "off"
+        self._paragraph(img, "一局結束（結果畫面）時手臂會表演。\n試跳時手勢不會控制手臂。", x, 238, right - x, 18, MUTED, 27)
+        y = 306
+        for key, label, value, enabled, default in info.get("dance_rows") or []:
+            self.text.put(img, label, (x, y), 18, INK if enabled else DISABLED)
+            self._flat_button(img, (x, y + 25, x + 46, y + 69), "−", ("param", key, -1), enabled)
+            self._flat_button(img, (right - 46, y + 25, right, y + 69), "＋", ("param", key, 1), enabled)
+            self.text.put(img, value, ((x + right) // 2, y + 47), 20, INK if enabled else DISABLED, "cm", "regular")
+            y += 84
+        cv2.line(img, (self.CAMERA_WIDTH, y), (self.WIDTH, y), INK, 2)
+        y += 20
+        self.text.put(img, "狀態", (x, y), 16, LABEL, weight="regular")
+        writing = view.get("style") == "write"
+        status = {"off": "Isaac 未連線", "idle": "停住",
+                  "test": "試寫字中" if writing else "試跳舞中",
+                  "round": "寫字中（一局結束）" if writing else "跳舞中（一局結束）"}[state]
+        self.text.put(img, status, (x, y + 26), 30, RED if state in ("test", "round") else INK, weight="regular")
+        y += 92
+        if writing:
+            self._writing_progress(img, view, x, right, y)
+        elif view.get("move") is not None:
+            self._dance_moves(img, view, x, right, y)
+        else:
+            for i, (title, hint) in enumerate((("跳舞", "搖擺拍手 → 畫 8 字，16 秒一輪"),
+                                               ("寫 Miis Lab", "在空中寫草寫字，寫完筆跡慢慢消失"))):
+                top = y + i * 118
+                cv2.rectangle(img, (x, top), (right, top + 104), INK, 1)
+                self.text.put(img, title, (x + 22, top + 14), 22, weight="regular")
+                self._paragraph(img, hint, x + 22, top + 50, right - x - 40, 16, MUTED, 22)
+        if state == "test":
+            self._flat_button(img, (x, 920, right, 968), "停止，回原位", ("dance", "stop"))
+        else:
+            mid = (x + right) // 2
+            self._flat_button(img, (x, 920, mid - 6, 968), "試跳舞", ("dance", "start"), connected)
+            self._flat_button(img, (mid + 6, 920, right, 968), "試寫字", ("dance", "write"), connected)
+        note = {"round": "一局結束的表演：下一位開始時會停", "off": "Isaac 連線後才能試"}.get(
+            state, "寫完 / 換成跳舞 / 停止時，筆跡會慢慢消失")
+        self.text.put(img, note, (x, 1000), 16, LABEL if state == "off" else MUTED, "lm")
+
+    def _dance_moves(self, img, view, x, right, y):
+        for i, (name, hint) in enumerate(view.get("moves") or ()):
+            on = view["move"] == i
+            top = y + i * 118
+            cv2.rectangle(img, (x, top), (right, top + 104), INK, 3 if on else 1)
+            if on:
+                cv2.rectangle(img, (x, top), (x + 8, top + 104), RED, -1)
+            self.text.put(img, f"{i + 1}. {name}", (x + 22, top + 14), 22, INK if on else MUTED, weight="regular")
+            self.text.put(img, f"{view['move_sec']:.0f} 秒", (right - 16, top + 26), 17, MUTED, "rm")
+            self._paragraph(img, hint, x + 22, top + 50, right - x - 40, 16, MUTED, 22)
+            if on:
+                frac = min(view["move_t"] / view["move_sec"], 1.0)
+                cv2.rectangle(img, (x + 22, top + 90), (x + 22 + int((right - x - 44) * frac), top + 96), RED, -1)
+        y += 118 * len(view.get("moves") or ()) + 10
+        self.text.put(img, f"這一輪 {view['loop_t']:.1f} / {view['loop_sec']:.0f} 秒", (x, y), 18, anchor="lm")
+        cv2.rectangle(img, (x, y + 22), (right, y + 30), INK, 1)
+        cv2.rectangle(img, (x, y + 22), (x + int((right - x) * view["loop_t"] / view["loop_sec"]), y + 30), INK, -1)
+
+    def _writing_progress(self, img, view, x, right, y):
+        """Miis Lab 一個字一格：寫完的紅色、正在寫的底下畫線"""
+        text, letter, done = view.get("text") or "", view.get("letter"), view.get("done")
+        if text:
+            cell = (right - x) // len(text)
+            for i, ch in enumerate(text):
+                cx = x + cell * i + cell // 2
+                written = done or (letter is not None and i < letter)
+                current = not done and letter == i
+                self.text.put(img, ch, (cx, y + 40), 48, RED if written or current else DISABLED, "cm", "regular")
+                if current:
+                    cv2.rectangle(img, (cx - cell // 2 + 6, y + 78), (cx + cell // 2 - 6, y + 84), RED, -1)
+        y += 112
+        line = "寫完了，筆跡慢慢消失，等一下再寫一次" if done else (f"寫第 {letter + 1} 個字「{text[letter]}」"
+                                                  if letter is not None and text else "移到寫字的位置")
+        self.text.put(img, line, (x, y), 20, anchor="lm", weight="regular")
+        cv2.rectangle(img, (x, y + 24), (right, y + 32), INK, 1)
+        cv2.rectangle(img, (x, y + 24), (x + int((right - x) * view.get("progress", 0.0)), y + 32), INK, -1)
 
     def _paragraph(self, img, text, x, y, width, size, color, line_height):
         """Wrap CJK or Latin notices without spilling across the sidebar border."""

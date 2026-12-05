@@ -18,6 +18,10 @@
 #  12. 夾取範圍：夾爪偏 9 cm 也夾得起來
 #  13. 手臂推到最左邊 / 最左後角（到不了就停在最遠的地方）放手，都要算分（籃子在桌子左後角）
 #  14. 手臂推到最前面 / 最後面之後還能左右移動（沿著可達範圍的邊界滑動）
+#  15. 一局結束後手臂輪流表演（先跳舞、再寫字、再跳舞；跳舞不碰到禮物）；下一位開始時停下來回原位。專業模式的試跳 / 停止
+#  16. 手臂寫 Miis Lab：左右置中、每一筆留下筆跡、不碰到禮物；寫完筆跡慢慢消失，寫到一半換成跳舞也慢慢消失
+#  17. 輕輕握拳（手指只彎 30%，手形判斷成握拳）：照樣夾得住、搬得走，夾爪合到碰到物體，手臂不會被推走
+#  18. 「準備好了」（教學結束）：手臂回到初始關節角度、視角回到初始視角
 # 結果印在最後的 [RESULT]，全部通過時結束碼 = 0。
 # 不是 pytest 收集的測試（需要 Isaac Sim 的 python.sh），pytest 只跑 tests/test_*.py。
 # ============================================================
@@ -66,6 +70,7 @@ seq = [0]
 hand = np.zeros(3)
 CURL = {f: 0.0 for f in "ABC"}          # 手指實際彎曲度；送出去的夾爪指令套曲線 2.0（跟使用者的設定一樣嚴）
 EXPO = 2.0
+FIST = [False]                          # 手勢端判斷成握拳：grasp 至少 0.6（輕輕握也算夾，同 MapperConfig.fist_grasp）
 results = {}
 
 
@@ -79,7 +84,7 @@ def send(clutch=True, event=None, vel=None):
     msg = {"type": "cmd", "seq": seq[0], "t": time.time(), "sid": 11, "clutch": clutch, "clutch_id": 1,
            "hand": [float(v) for v in hand],
            "grip": {f: [CURL[f] ** EXPO, (CURL[f] * 0.8) ** EXPO] for f in "ABC"},
-           "grasp": (CURL["A"] + CURL["B"]) / 2,
+           "grasp": max((CURL["A"] + CURL["B"]) / 2, 0.6 if FIST[0] else 0.0),
            "cam_orbit": 0.0, "cam_zoom": 0.0, "paused": False, "event": event, "event_id": seq[0] if event else 0}
     if vel is not None:
         msg["vel"] = [float(v) for v in vel]
@@ -241,6 +246,160 @@ step(60)
 check("round_ends_when_time_is_up", gm["state"] == "finished" and (gm["result"] or {}).get("reason") == "time",
       f"狀態 {gm['state']} 結果 {gm['result']}")
 
+# 15. 一局結束（結果畫面：手勢端沒握離合）輪流表演：先跳舞，跳完一輪換寫字，寫完再跳；下一位開始時停下來、回原位、姿態還原
+rot0 = my["target_rot"].copy()
+obj0 = [pose(i) for i in range(len(objs))]
+trace, grips = [], []
+for k in range(600):                                       # 10 秒
+    step(clutch=False)
+    if k >= 180:                                           # 接到舞步之後
+        trace.append(tcp().copy())
+        grips.append(float(my["grip_cmd"]["A"][0]))
+trace = np.array(trace)
+moved = max(np.linalg.norm(pose(i) - p0) for i, p0 in enumerate(obj0))
+check("dance_after_round", my["dance"] is not None and my["dance"]["style"] == "dance"
+      and np.ptp(trace[:, 1]) > 0.2 and np.ptp(trace[:, 2]) > 0.02
+      and trace[:, 2].min() > TZ + 0.25 and max(grips) > 0.5 and moved < 0.01,
+      f"左右 {np.ptp(trace[:, 1]) * 100:.0f} cm 上下 {np.ptp(trace[:, 2]) * 100:.0f} cm 最低離桌 {(trace[:, 2].min() - TZ) * 100:.0f} cm "
+      f"拍手 {max(grips):.2f} 禮物移動 {moved * 100:.1f} cm")
+my["dance"]["t"] = g["rules"].DANCE_LOOP_SEC                # 快轉：跳完一輪 -> 換寫字
+step(120, clutch=False)
+second = my["dance"]["style"] if my["dance"] is not None else None
+planned = my["dance"] is not None and my["dance"]["plan"] is not None
+d = my["dance"]
+if planned:                                                # 快轉：這一次寫完了（不用真的等 40 秒）-> 再跳舞
+    d["plan_t0"] = d["t"] - d["plan"].total - g["MY_WRITE_PAUSE_SEC"] - 0.1
+step(clutch=False)
+third = my["dance"]["style"] if my["dance"] is not None else None
+check("round_end_dances_then_writes", second == "write" and planned and third == "dance",
+      f"跳完一輪之後 {second}，寫完之後 {third}")
+send(clutch=False, event="reset_game")
+for _ in range(600):
+    step(clutch=False)
+    if not my["homing"] and my["dance"] is None:
+        break
+step(60, clutch=False)
+check("dance_stops_and_goes_home", my["dance"] is None and not my["homing"] and np.allclose(my["target_rot"], rot0)
+      and np.linalg.norm(tcp() - my["home_tcp"]) < 0.02,
+      f"末端離原位 {np.linalg.norm(tcp() - my['home_tcp']) * 100:.1f} cm 姿態還原 {np.allclose(my['target_rot'], rot0)}")
+# 專業模式「試跳」：不用等一局結束，手勢端握著離合也照跳；停止後回原位
+send(event="dance_start")
+ys = []
+for _ in range(300):
+    step()
+    ys.append(tcp()[1])
+tested = my["dance"] is not None and my["dance_test"] and np.ptp(ys) > 0.15
+send(event="dance_stop")
+for _ in range(600):
+    step()
+    if not my["homing"] and my["dance"] is None:
+        break
+step(30)
+check("dance_test_start_stop", tested and my["dance"] is None and np.linalg.norm(tcp() - my["home_tcp"]) < 0.02
+      and np.allclose(my["target_rot"], rot0),
+      f"試跳 {tested}（左右 {np.ptp(ys) * 100:.0f} cm）停止後離原位 {np.linalg.norm(tcp() - my['home_tcp']) * 100:.1f} cm")
+# 16. 寫字：試寫 Miis Lab -> 每一筆都留下筆跡、字左右置中、夾爪照著字走、禮物沒被碰到；
+#     寫完停一下筆跡慢慢變細變暗、消失後清掉；寫到一半換成跳舞，筆跡也慢慢消失
+def wait_home():
+    for _ in range(600):
+        step()
+        if not my["homing"] and my["dance"] is None:
+            break
+
+
+def plan_t():
+    return my["dance"]["t"] - my["dance"]["plan_t0"]
+
+
+def trail_width():
+    return float(g["_my_trail"].GetWidthsAttr().Get()[0])
+
+
+obj0 = [pose(i) for i in range(len(objs))]
+send(event="write_start")
+errs = []
+for _ in range(30):
+    step()
+plan = my["dance"]["plan"]
+while plan_t() < plan.pen_end + 0.2:
+    step()
+    _, pen, _, _, _ = plan.pose(plan_t())
+    if pen:
+        errs.append(np.linalg.norm(tcp() - my["target_pos"]))
+n_strokes = len(my["trail"])
+pts = sum(len(q) for _, q in my["trail"])
+ys = np.array([q[1] for _, stroke in my["trail"] for q in stroke])
+mid_y = 0.5 * (ys.min() + ys.max())
+moved = max(np.linalg.norm(pose(i) - p0) for i, p0 in enumerate(obj0))
+counts = g["_my_trail"].GetCurveVertexCountsAttr().Get()
+check("write_miis_lab_leaves_trail", n_strokes == plan.n_strokes and pts > 150 and max(errs) < 0.015
+      and abs(mid_y - g["MY_WRITE_CENTER_Y"]) < 0.01 and moved < 0.01 and my["trail_fade"] is None
+      and counts is not None and len(counts) == plan.n_strokes,
+      f"筆畫 {n_strokes}/{plan.n_strokes} 點 {pts} 夾爪離字最多 {max(errs) * 1000:.1f} mm "
+      f"字的中間 y = {mid_y * 100:.1f} cm 禮物移動 {moved * 100:.1f} cm")
+hold, fade_sec = g["MY_TRAIL_HOLD_SEC"], g["MY_TRAIL_FADE_SEC"]
+while plan_t() < plan.pen_end + hold - 0.2:
+    step()
+held = len(my["trail"]) == n_strokes and my["trail_fade"] is None and abs(trail_width() - g["MY_TRAIL_WIDTH"]) < 1e-6
+while my["trail_fade"] is None or my["trail_fade"] < 0.5 * fade_sec:
+    step()
+half = trail_width() / g["MY_TRAIL_WIDTH"]
+t_fade = plan_t()
+while my["trail"] and plan_t() < t_fade + fade_sec:
+    step()
+gone = not my["trail"] and my["trail_fade"] is None and abs(trail_width() - g["MY_TRAIL_WIDTH"]) < 1e-6
+still_writing = my["dance"] is not None and my["dance"]["style"] == "write"
+check("write_trail_fades_after_writing", held and 0.2 < half < 0.8 and gone and still_writing,
+      f"寫完 {hold:.1f} 秒內留著 {held}，消失到一半粗細 {half:.2f} 倍，{fade_sec:.0f} 秒內清掉 {gone}")
+send(event="dance_stop")
+wait_home()
+send(event="write_start")
+while my["dance"] is None or my["dance"].get("plan") is None or len(my["trail"]) < 3:
+    step()
+partial = len(my["trail"])
+send(event="dance_start")                   # 寫到一半換成跳舞
+step(5)
+fading = my["trail_fade"] is not None and my["dance"]["style"] == "dance"
+t_switch = my["dance"]["t"]
+while my["trail"] and my["dance"]["t"] - t_switch < fade_sec + 0.5:
+    step()
+gone = not my["trail"] and my["trail_fade"] is None
+send(event="dance_stop")
+wait_home()
+check("write_trail_fades_when_switching", partial >= 3 and fading and gone and my["dance"] is None,
+      f"寫了 {partial} 筆換成跳舞：開始消失 {fading}，消失完清掉 {gone}")
+
+# 17. 輕輕握拳：手指彎曲度只有 30%（套夾爪曲線 2.0 後夾爪指令只剩 9%），手勢端判斷成握拳送 grasp 0.6
+#     -> 夾得住；夾住後夾爪合到碰到物體（不是張開著讓物體浮在中間）；搬起來、往旁邊移 12 cm 都不會掉，手臂不會被夾爪推走
+set_curl(0.0, 5)
+step(20)
+o = 0
+xy = np.array(objs[o]["xy"])
+move_to((xy[0], xy[1], 0.352))
+g["_my_place_object"](o, xy)
+step(30)
+p0 = pose(o)
+move_to((p0[0], p0[1], p0[2] + objs[o]["size"][2] / 2 - 0.083))
+set_curl(0.3)
+FIST[0] = True
+step(40)
+held = my["attached"] is not None
+lift_to = np.array([p0[0], p0[1], 0.34])
+up = move_to(lift_to)
+side = move_to(lift_to + np.array([0.0, 0.12, 0.0]))
+step(60)
+drift = np.linalg.norm(tcp() - (lift_to + np.array([0.0, 0.12, 0.0])))
+closed = float(np.mean(list(g["_my_measured_gripper"]().values())))     # 三爪各自碰到物體就停（物體偏的那邊先碰到）
+cmd_grip = CURL["A"] ** EXPO
+carried = my["attached"] is not None and np.linalg.norm(pose(o)[:2] - tcp()[:2]) < 0.05
+FIST[0] = False
+set_curl(0.0, 10)
+step(60)
+check("loose_fist_grabs_and_carries", held and closed > 0.25 and up and side and carried and drift < 0.01
+      and my["attached"] is None,
+      f"夾住 {held} 夾爪平均合到 {closed:.2f}（指令只有 {cmd_grip:.2f}）搬起來 {up} 往旁邊 {side} 還夾著 {carried} 手臂偏 {drift * 1000:.1f} mm")
+g["_my_place_object"](o, xy)
+
 # 7. 空白鍵暫停了模擬：launch_mm_gripper.py 每一圈呼叫 my_resume_if_paused()，模擬馬上繼續、按鍵轉給手勢端
 import omni.timeline  # noqa: E402
 tl = omni.timeline.get_timeline_interface()
@@ -380,6 +539,25 @@ for label, start, out in (("front", (0.70, 0.10, 0.25), (1.0, 0.0, 0.0)), ("back
     check(f"lateral_move_at_{label}_edge", span[0] > 0.06 and span[1] < -0.06,
           f"邊界 {np.round(edge, 3)} 往右 {span[0] * 100:+.1f} cm 往左 {span[1] * 100:+.1f} cm")
     hand = np.zeros(3)
+
+# 18. 「準備好了」（教學結束，手勢端送 home）：手臂回到初始關節角度、視角回到初始視角
+cam = g["my_cam"]
+cam.update(azim=cam["azim"] + 70.0, dist=cam["dist"] * 1.3)
+g["_my_apply_camera"]()
+q_arm = lambda: np.asarray(g["robot"].get_joint_positions(joint_indices=g["_my_arm_idx"]), float)
+q_off = np.abs(q_arm() - my["q_home"]).max()
+send(clutch=False, event="home")
+for _ in range(900):
+    step(clutch=False)
+    if not my["homing"]:
+        break
+step(120, clutch=False)
+q_err = np.degrees(np.abs(q_arm() - my["q_home"]).max())
+cam_ok = abs(cam["azim"] - g["MY_ORBIT_AZIM_DEG"]) < 1e-6 and abs(cam["dist"] - g["MY_ORBIT_DIST"]) < 1e-6 \
+    and abs(cam["elev"] - g["MY_ORBIT_ELEV_DEG"]) < 1e-6
+check("ready_resets_arm_and_view", np.degrees(q_off) > 10 and q_err < 2.0 and cam_ok
+      and np.linalg.norm(tcp() - my["home_tcp"]) < 0.01,
+      f"回原位前關節差 {np.degrees(q_off):.0f}° 之後 {q_err:.2f}° 末端離原位 {np.linalg.norm(tcp() - my['home_tcp']) * 100:.1f} cm 視角 {cam_ok}")
 
 # 5. NaN
 check("no_nan", my.get("nan_count", 0) == 0, f"NaN {my.get('nan_count', 0)} 次")

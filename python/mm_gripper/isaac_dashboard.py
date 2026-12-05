@@ -354,7 +354,11 @@ class IsaacDashboard:
                 ui.Spacer(width=32 * s)
 
     def _build_result(self):
-        """Centered result card over the scene once a round has finished."""
+        """Result card in the scene's top-left corner once a round has finished.
+
+        The arm dances above the middle of the table while the result is shown, so the
+        card sits over the trees on the left instead of covering the arm or the basket.
+        """
         ui, s = self._ui, self._layout.scale
         result = self._state.result if self._state.game_state == "finished" else None
         if not result:
@@ -363,21 +367,21 @@ class IsaacDashboard:
         score, total = int(result.get("score", 0)), int(result.get("total", 0)) or len(self._state.objects)
         all_in = result.get("reason") == "all"
         with ui.VStack():
-            ui.Spacer()
-            with ui.HStack(height=380 * s):
-                ui.Spacer()
-                with ui.ZStack(width=760 * s):
+            ui.Spacer(height=32 * s)
+            with ui.HStack(height=276 * s):
+                ui.Spacer(width=40 * s)
+                with ui.ZStack(width=500 * s):
                     ui.Rectangle(style={"background_color": PAPER, "border_color": INK, "border_width": 3 * s})
-                    with ui.VStack(spacing=10 * s):
+                    with ui.VStack(spacing=6 * s):
                         ui.Rectangle(height=10 * s, style={"background_color": RED})
-                        ui.Spacer(height=14 * s)
+                        ui.Spacer(height=8 * s)
                         center = ui.Alignment.CENTER
-                        self._label("全部完成！" if all_in else "時間到！", 56, alignment=center, height=70 * s)
-                        self._label("★" * score + "☆" * max(total - score, 0), 60, RED, alignment=center,
-                                    height=76 * s)
-                        self._label(f"放進籃子 {score} / {total} 個禮物", 32, alignment=center, height=44 * s)
+                        self._label("全部完成！" if all_in else "時間到！", 44, alignment=center, height=56 * s)
+                        self._label("★" * score + "☆" * max(total - score, 0), 48, RED, alignment=center,
+                                    height=60 * s)
+                        self._label(f"放進籃子 {score} / {total} 個禮物", 28, alignment=center, height=38 * s)
                         self._label(f"只用了 {float(result.get('time_used', 0)):.1f} 秒" if all_in else
-                                    "看前置鏡頭螢幕，按空白鍵換下一位", 22, MUTED, alignment=center, height=32 * s)
+                                    "看前置鏡頭螢幕，按空白鍵換下一位", 20, MUTED, alignment=center, height=30 * s)
                         ui.Spacer()
                 ui.Spacer()
             ui.Spacer()

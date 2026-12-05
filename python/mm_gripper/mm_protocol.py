@@ -25,7 +25,8 @@
 #    "cam_orbit": ±1, "cam_zoom": ±1,   左手比食指：環繞 / 放大縮小（速度）
 #    "paused": false,
 #    "params": {"assist_radius": 0.09, ...} | 省略    專業模式調整的 Isaac 端參數（每個封包都帶，掉包也沒關係）
-#    "event": "home" | "reset_game" | "reset_camera" | null,     reset_game = 分數歸零 + 物體放回桌上
+#    "event": "home" | "reset_game" | "start_game" | "reset_camera" | "dance_start" | "write_start" | "dance_stop" | null,
+#                             reset_game = 分數歸零 + 物體放回桌上；dance_start / write_start / dance_stop = 試跳舞 / 試寫字 / 停止（專業模式）
 #    "event_id": 7}           UDP 可能掉包，同一事件會在後續封包重複帶 EVENT_REPEAT_SEC 秒，用 event_id 去重
 #
 # 遙測（Isaac -> 手勢端，約 15 Hz）：
@@ -36,6 +37,9 @@
 #    "grab_ready": "cube" | null,   夾爪已經套在這個物體上，握拳就能夾
 #    "grab_above": "cube" | null,   對準了但還懸在物體上方（不能夾，要再往下）
 #    "attached": "cube" | null, "assist_block": false,   沒夾好被放掉 -> 手張開再夾一次
+#    "homing": false,          回原位中
+#    "dance": null | {"t": 5.2, "test": false, "style": "dance" | "write"},   手臂在表演：跳了幾秒、是不是試跳
+#             （false = 一局結束後自己跳的）；寫字時另外有 "text": "Miis Lab", "letter": 2, "done": false, "progress": 0.4
 #    "params": {...}, "param_defaults": {...},      Isaac 端可調參數目前的值 / 預設值
 #    "game": {"state": "practice|playing|finished|off", "score": 2, "total": 3,   score = 目前在籃子裡的件數
 #             "elapsed": 42.1, "duration": 60.0, "time_left": 17.9,              practice 不計時
@@ -63,6 +67,9 @@ EVENT_HOME = "home"
 EVENT_RESET_GAME = "reset_game"         # 物體歸位、分數歸零，練習（不計時）
 EVENT_START_GAME = "start_game"         # 物體歸位、分數歸零，開始一局（計時）
 EVENT_RESET_CAMERA = "reset_camera"
+EVENT_DANCE_START = "dance_start"       # 專業模式「手臂跳舞」頁：試跳舞（不用等一局結束）
+EVENT_WRITE_START = "write_start"       # 試寫字（手臂寫 Miis Lab，寫完筆跡慢慢消失）
+EVENT_DANCE_STOP = "dance_stop"         # 停止試跳 / 試寫、回原位
 EVENT_REPEAT_SEC = 0.5
 
 

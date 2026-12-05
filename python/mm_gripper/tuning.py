@@ -6,6 +6,8 @@
 #          目前的值 / 預設值由遙測回報（Isaac 還沒連線時面板顯示「—」）
 #
 # 調過的值和目前的畫面模式存在 calib/tuning.json，下次啟動自動套用。
+#
+# 專業模式右邊一欄有兩頁：參數 / 手臂跳舞（試跳一局結束後的跳舞，看目前跳到哪一段）
 # ============================================================
 
 import json
@@ -14,10 +16,15 @@ from dataclasses import dataclass
 
 import numpy as np
 
+import game_rules as rules
+
 TUNING_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calib", "tuning.json")
 MODE_PLAY = "play"      # 遊玩模式：只留玩的時候需要的提示
 MODE_PRO = "pro"        # 專業模式：全部的數據 + 參數面板
 MODES = (MODE_PLAY, MODE_PRO)
+PAGE_PARAMS = "params"
+PAGE_DANCE = "dance"
+PAGES = ((PAGE_PARAMS, "參數"), (PAGE_DANCE, "手臂跳舞"))
 
 
 @dataclass(frozen=True)
@@ -33,6 +40,7 @@ class Param:
     digits: int
     choices: tuple = ()     # 選項型的參數：((值, 顯示文字), ...)，按 − / ＋ 切換
     arm_mode: str = None    # 只在這種手臂控制方式下顯示（None = 都顯示）
+    page: str = "params"    # 畫在哪一頁
 
     def text(self, value):
         if value is None:
@@ -48,6 +56,8 @@ PARAMS = (
           choices=(("rate", "搖桿（越遠越快）"), ("position", "位置（移多少跟多少）"))),
     Param("rate_speed", "搖桿最快速度", "local", 0.01, 0.03, 0.30, 100.0, "cm/s", 0, arm_mode="rate"),
     Param("rate_full_m", "手要推多遠才是最快", "local", 0.01, 0.05, 0.25, 100.0, "cm", 0, arm_mode="rate"),
+    Param("rate_deadzone_m", "左右上下緩衝（這範圍內手臂不動）", "local", 0.005, 0.01, 0.08, 100.0, "cm", 1,
+          arm_mode="rate"),
     Param("rate_deadzone_depth_m", "前後緩衝（這範圍內手臂不動）", "local", 0.01, 0.02, 0.15, 100.0, "cm", 0,
           arm_mode="rate"),
     Param("gain_xy", "手臂靈敏度（左右上下）", "local", 0.05, 0.2, 2.0, 1.0, "×", 2, arm_mode="position"),
@@ -60,14 +70,38 @@ PARAMS = (
     Param("grip_expo", "夾爪曲線（越大，手指小彎越不動）", "local", 0.1, 1.0, 3.0, 1.0, "", 1),
     Param("home_radius", "預設位置圓圈大小", "local", 0.02, 0.08, 0.30, 100.0, "%", 0),
     Param("home_dwell_sec", "圓圈裡要停多久", "local", 0.05, 0.0, 1.0, 1.0, "秒", 2),
+    Param("dance_style", "一局結束時表演", "isaac", 1, 0, 2, 1.0, "", 0,
+          choices=((0.0, "跳舞"), (1.0, "寫 Miis Lab"), (2.0, "輪流（先跳舞、再寫字）")), page="dance"),
 )
 BY_KEY = {p.key: p for p in PARAMS}
+
+
+def dance_view(telem):
+    """手臂跳舞頁要畫的東西（看 Isaac 遙測的 dance）：
+    state = "off"（Isaac 沒連線）/ "idle" / "test"（試跳中）/ "round"（一局結束後自己在跳）；style = "dance" / "write"；
+    跳舞：move = 目前第幾段、move_t / move_sec = 這一段跳了幾秒 / 一段幾秒、loop_t / loop_sec = 這一輪跳了幾秒 / 一輪幾秒；
+    寫字：text、letter = 正在寫第幾個字、done = 寫完了（等一下再重寫）、progress = 0~1"""
+    seg = rules.DANCE_LOOP_SEC / len(rules.DANCE_MOVES)
+    view = {"state": "off" if telem is None else "idle", "style": None, "move": None, "move_t": 0.0, "move_sec": seg,
+            "loop_t": 0.0, "loop_sec": rules.DANCE_LOOP_SEC, "moves": rules.DANCE_MOVES}
+    d = (telem or {}).get("dance")
+    if d:
+        t = float(d.get("t", 0.0))
+        view.update(state="test" if d.get("test") else "round", style=d.get("style", "dance"))
+        if view["style"] == "write":
+            view.update(text=d.get("text", ""), letter=d.get("letter"), done=bool(d.get("done")),
+                        progress=float(d.get("progress") or 0.0))
+        else:
+            view["move"], view["move_t"] = rules.dance_move(t)
+            view["loop_t"] = t % rules.DANCE_LOOP_SEC
+    return view
 
 
 class Tuning:
     def __init__(self, path=TUNING_PATH):
         self.path = path
         self.mode = MODE_PLAY
+        self.page = PAGE_PARAMS         # 專業模式右邊一欄目前在哪一頁（不存檔，每次從參數頁開始）
         self.values = {}                # 調過的參數 key -> 值（沒調過的不在裡面）
         self.load()
 
@@ -110,6 +144,10 @@ class Tuning:
         if mode in MODES and mode != self.mode:
             self.mode = mode
             self.save()
+
+    def set_page(self, page):
+        if page in dict(PAGES):
+            self.page = page
 
     def toggle_mode(self):
         self.set_mode(MODE_PRO if self.mode == MODE_PLAY else MODE_PLAY)
@@ -190,12 +228,14 @@ class Tuning:
         d = ((telem or {}).get("param_defaults") or {}).get(key)
         return None if d is None else float(d)
 
-    def rows(self, cfg, telem=None, default_cfg=None):
+    def rows(self, cfg, telem=None, default_cfg=None, page="params"):
         """參數面板要畫的每一列：(key, 標題, 顯示的值, 能不能調, 預設值的文字或 None)
         最後一欄只有「跟預設值不一樣」時才有值：存檔裡調過的值會一直蓋掉程式的預設值，
         程式改了預設值也不會生效，面板上標出來才看得到（例如夾爪曲線存成 2.0，夾取門檻跟著變嚴）"""
         out = []
         for p in PARAMS:
+            if p.page != page:
+                continue
             if p.arm_mode is not None and p.arm_mode != getattr(cfg, "arm_mode", None):
                 continue                            # 另一種手臂控制方式的參數：先不顯示
             v = self.value(p.key, cfg, telem)

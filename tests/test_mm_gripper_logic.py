@@ -636,7 +636,7 @@ def test_middle_finger_shape_only_matches_middle_finger():
 
 def test_middle_finger_warning_after_hold_then_lingers():
     m, c = gl.GestureMapper(), Clock()
-    assert not c.run(m, [rude()], int(1.4 / DT)).rude                # 還沒滿 1.5 秒
+    assert not c.run(m, [rude()], int(0.4 / DT)).rude                # 還沒滿 0.5 秒
     assert c.run(m, [rude()], int(0.2 / DT)).rude
     assert c.run(m, [right()], int(1.8 / DT)).rude                   # 手放下：再留一下
     assert not c.run(m, [right()], int(0.4 / DT)).rude
@@ -645,17 +645,17 @@ def test_middle_finger_warning_after_hold_then_lingers():
 def test_middle_finger_warning_any_hand_and_flaky_detection():
     m, c = gl.GestureMapper(), Clock()
     left_rude = rude(LEFT_C, "Left")
-    for _ in range(int(1.6 / DT / 4)):                               # 左手、偵測斷斷續續（每次斷 < 0.3 秒）
+    for _ in range(int(1.1 / DT / 4)):                               # 左手、偵測斷斷續續（每次斷 < 0.3 秒）
         c.run(m, [right(), left_rude], 2)
         out = c.run(m, [right()], 2)
     assert c.run(m, [right(), left_rude], 1).rude
     m, c = gl.GestureMapper(), Clock()                               # 第三隻手（沒分配到左右手）也算
-    out = c.run(m, [right(), left_open(), rude((640, 150), "")], int(1.6 / DT))
+    out = c.run(m, [right(), left_open(), rude((640, 150), "")], int(1.1 / DT))
     assert out.rude
     m, c = gl.GestureMapper(), Clock()                               # 斷超過 0.3 秒：重新計時
-    c.run(m, [rude()], int(1.0 / DT))
+    c.run(m, [rude()], int(0.35 / DT))                               # 加起來 0.7 秒，但中間斷了 0.5 秒
     c.run(m, [], int(0.5 / DT))
-    assert not c.run(m, [rude()], int(1.0 / DT)).rude
+    assert not c.run(m, [rude()], int(0.35 / DT)).rude
 
 
 # ------------------------------------------------------------
@@ -967,7 +967,7 @@ def test_extra_hands_do_not_steal_tracked_hand():
         out = c.run(m, others + [mine], 1)
         assert out.clutch and out.clutch_id == 1
         assert abs(m.right.landmarks[0][0] - mine.landmarks[0][0]) < 1e-6
-    assert out.hand[0] > 0.03 and not m.left.ready                         # 別人的左手沒到左邊圓圈：不算
+    assert out.hand[0] > 0.01 and not m.left.ready                         # 別人的左手沒到左邊圓圈：不算
 
 
 def test_other_hand_cannot_take_over_when_tracked_hand_leaves():
@@ -1053,7 +1053,7 @@ def test_tuning_isaac_params_follow_telemetry():
     assert "params" not in proto.make_cmd(1, 2, False, 0, np.zeros(3), None)
     rows = dict((k, (text, ok)) for k, _, text, ok, _ in t.rows(cfg, telem))
     assert rows["assist_radius"] == ("9 cm", True) and rows["assist_close"] == ("—", False)
-    assert rows["arm_mode"] == ("搖桿（越遠越快）", True) and rows["rate_speed"] == ("22 cm/s", True)
+    assert rows["arm_mode"] == ("搖桿（越遠越快）", True) and rows["rate_speed"] == ("18 cm/s", True)
     assert "gain_xy" not in rows                                            # 搖桿模式不顯示位置對應的倍率
     cfg.arm_mode = "position"
     rows = dict((k, (text, ok)) for k, _, text, ok, _ in t.rows(cfg, telem))
@@ -1084,12 +1084,15 @@ def test_rate_mode_is_default_and_moves_while_held_off_center():
     assert out.clutch and np.allclose(out.hand, 0, atol=1e-6)               # 停在起點：不動
     z = m.anchor[2]
     f = hg.focal_px(W, m.cfg.hfov_deg)
-    dx = int(round(0.08 * f / z))                                          # 手往右 8 cm（死區 2.5 cm、推到底 10 cm）
+    dx = int(round(0.08 * f / z))                                          # 手往右 8 cm（死區 3.5 cm、推到底 12 cm）
     c.run(m, [right(center=(RIGHT_C[0] + dx, RIGHT_C[1]))], 5)
     h1 = c.run(m, [right(center=(RIGHT_C[0] + dx, RIGHT_C[1]))], 1).hand.copy()
     out = c.run(m, [right(center=(RIGHT_C[0] + dx, RIGHT_C[1]))], 30)      # 手停在右邊 1 秒：手臂一直往右
     speed = (out.hand[0] - h1[0]) / (30 * DT)
-    expected = ((0.08 - 0.025) / (m.cfg.rate_full_m - 0.025)) ** 1.5 * m.cfg.rate_speed
+    dz = m.cfg.rate_deadzone_m
+    off = (m.right.pos_cam - m.anchor)[0]                                 # 8 cm 再扣掉位置的防抖死區
+    assert off == pytest.approx(0.08 - m.cfg.deadband_xy_m, abs=0.004)
+    expected = ((off - dz) / (m.cfg.rate_full_m - dz)) ** m.cfg.rate_expo * m.cfg.rate_speed
     assert speed == pytest.approx(expected, rel=0.15) and out.arm_vel[0] > 0 and out.arm_rate
     assert abs(out.hand[1]) < 1e-6 and abs(out.hand[2]) < 1e-6              # 只往右，不會順便往上 / 往前
     held = out.hand.copy()
@@ -1147,3 +1150,76 @@ def test_switching_arm_mode_reanchors():
     out = c.run(m, [right(center=(RIGHT_C[0] + 150, RIGHT_C[1]))], 1)
     assert m.clutch_id == cid + 1 and np.allclose(out.hand, 0, atol=1e-6)  # 換方式時手臂不會跳
     assert t.adjust("arm_mode", +1, m.cfg, m) == "rate"
+
+
+# ------------------------------------------------------------
+# 握 / 放的時候手臂停住；握拳一定夾得住
+# ------------------------------------------------------------
+def _fist_shrinking(k, n, scale0=110.0, scale1=94.0):
+    """n 幀內從張開握成拳，手掌估計同時縮小（錄影實測：握拳時手掌估計縮 15%，等於手往後退十幾公分）"""
+    f = min(k / n, 1.0)
+    curl = {"A": (85 * f, 170 * f), "B": (85 * f, 170 * f)}
+    return right(scale=scale0 + (scale1 - scale0) * f, curl=curl, others_curl=(85 * f, 170 * f))
+
+
+def _grab_motion(**kw):
+    m, c = _rate_mapper(**kw)
+    c.run(m, [right()], 30)
+    m.anchor0 = m.anchor.copy()
+    moved = 0.0
+    for k in range(40):                                  # 握拳（約 0.3 秒）之後握著不動 1 秒
+        out = c.run(m, [_fist_shrinking(k, 10)], 1)
+        moved = max(moved, float(np.linalg.norm(out.arm_vel)))
+    return m, out, moved
+
+
+def test_arm_stays_still_while_closing_fist():
+    m, out, moved = _grab_motion()
+    assert out.clutch and moved == 0.0 and np.allclose(out.arm_vel, 0)     # 握的時候、握完都不動
+    assert out.grasp >= m.cfg.fist_grasp and m.right.pose == gl.POSE_FIST
+    assert np.array_equal(m.anchor, m.anchor0)                              # 起點不跟著手動
+    _, _, moved = _grab_motion(grip_freeze_sec=0.0)                         # 沒有停住：手掌變小 = 手往後退 -> 手臂跑掉
+    assert moved > 0.01
+
+
+def test_freeze_ends_and_arm_follows_again():
+    m, c = _rate_mapper()
+    c.run(m, [right()], 30)
+    c.run(m, [_fist_shrinking(10, 10)], 3)
+    assert m.frozen
+    c.run(m, [_fist_shrinking(10, 10)], int(m.cfg.grip_freeze_sec / DT) + 2)
+    assert not m.frozen
+    z = m.right.pos_cam[2]
+    dx = int(round(0.09 * hg.focal_px(W, m.cfg.hfov_deg) / z))
+    out = c.run(m, [right(center=(RIGHT_C[0] + dx, RIGHT_C[1]), scale=94.0, curl=FIST, others_curl=(85, 170))], 10)
+    assert out.arm_vel[0] > 0 and out.grasp >= m.cfg.fist_grasp           # 握著往右推：手臂帶著東西往右
+
+
+def test_opening_again_returns_to_same_origin_and_stays_still():
+    """握拳再張開（手沒移動）：起點都沒變，張開後手臂也不動；再握一次一樣補回握拳的偏移"""
+    m, out, _ = _grab_motion()
+    c = Clock()
+    c.t = 70 * DT                                                         # 接著 _grab_motion 的時間
+    moved = 0.0
+    for _ in range(2):
+        for k in range(40):
+            out = c.run(m, [_fist_shrinking(max(10 - k, 0), 10)], 1)        # 張開
+            moved = max(moved, float(np.linalg.norm(out.arm_vel)))
+        for k in range(40):
+            out = c.run(m, [_fist_shrinking(k, 10)], 1)                     # 再握
+            moved = max(moved, float(np.linalg.norm(out.arm_vel)))
+    assert out.clutch and moved == 0.0 and np.array_equal(m.anchor, m.anchor0)
+
+
+def test_fist_pose_counts_as_grasp_even_if_fingers_read_loose():
+    """校正時握很緊（彎曲度範圍很大），玩的時候輕輕握：手指彎曲度不到一半，判斷成握拳就照樣算夾；
+    夾爪還是照手指彎（不會因為握拳就合到底）"""
+    cal = gl.Calibration()
+    for j in ("A", "B"):
+        cal.ranges["3d"][j] = [(r[0], r[0] + 3.0 * (r[1] - r[0])) for r in cal.ranges["3d"][j]]
+    m, c = gl.GestureMapper(gl.MapperConfig(clutch_mode="one_hand"), cal), Clock()
+    out = c.run(m, [right(curl=FIST, others_curl=(85, 170))], 20)
+    assert m.finger_curl() < 0.5 and m.right.pose == gl.POSE_FIST and out.grasp >= m.cfg.fist_grasp
+    assert out.grip["A"][0] < 0.5
+    out = c.run(m, [right()], 20)
+    assert out.grasp < 0.2                                                 # 張開：放掉

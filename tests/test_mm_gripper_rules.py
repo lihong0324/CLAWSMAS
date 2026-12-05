@@ -10,6 +10,8 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MY_DIR = os.path.join(ROOT, "python", "mm_gripper")
+if MY_DIR not in sys.path:
+    sys.path.append(MY_DIR)                        # tuning 內部 import game_rules
 
 
 def _load(name, filename):
@@ -284,6 +286,7 @@ class _Cfg:
     arm_mode = "rate"
     rate_speed = 0.15
     rate_full_m = 0.12
+    rate_deadzone_m = 0.035
     rate_deadzone_depth_m = 0.07
     gain_xy = gain_depth = 0.7
     grip_expo = 1.6
@@ -302,3 +305,122 @@ def test_param_rows_mark_values_that_differ_from_default():
     assert rows["assist_close"] is None                                            # 不知道預設值：不標
     rows = {k: d for k, _, _, _, d in t.rows(cfg, telem)}                          # 沒給預設設定：手勢端不標，
     assert rows["grip_expo"] is None and rows["max_speed"] == "0.30 m/s"          # Isaac 端照遙測的預設值標
+
+
+# ---- 一局結束：手臂跳舞 ----
+def test_dance_starts_still_is_smooth_and_loops():
+    off, twist, grip = rules.dance_pose(0.0)
+    assert np.allclose(off, 0.0) and twist == 0.0 and grip == 0.0          # 從停住的地方平順開始
+    dt = 1 / 120
+    ts = np.arange(0.0, 2 * rules.DANCE_LOOP_SEC + dt / 2, dt)
+    poses = [rules.dance_pose(t) for t in ts]
+    p = np.array([q[0] for q in poses])
+    v = np.diff(p, axis=0) / dt
+    assert np.linalg.norm(v, axis=1).max() < 0.4                          # 手臂跟得上（IK 上限 0.6 m/s）
+    assert np.abs(np.diff(v, axis=0)).max() < 0.02                        # 速度沒有跳（兩段交接也接得上）
+    assert np.abs(np.diff([q[1] for q in poses])).max() / dt < 70         # 手腕最快 70°/s
+    assert p[:, 2].min() >= 0.0 and p[:, 2].max() <= rules.DANCE_BOB + 1e-9    # 只往上，不會壓低碰到東西
+    assert np.abs(p[:, 1]).max() == pytest.approx(rules.DANCE_SWAY, abs=1e-3)
+    grips = [q[2] for q in poses]
+    assert max(grips) == pytest.approx(rules.DANCE_CLAP, abs=1e-3) and min(grips) == 0.0
+    for t in (1.3, 7.7, 12.2):
+        a, b = rules.dance_pose(t), rules.dance_pose(t + rules.DANCE_LOOP_SEC)
+        assert np.allclose(a[0], b[0]) and a[1:] == pytest.approx(b[1:])
+
+
+def test_smoothstep_clamps():
+    assert rules.smoothstep(-1) == 0.0 and rules.smoothstep(2) == 1.0 and rules.smoothstep(0.5) == 0.5
+
+
+def test_dance_move_names_the_current_step():
+    assert rules.dance_move(0.0) == (0, 0.0)
+    assert rules.dance_move(9.5) == (1, pytest.approx(1.5))
+    assert rules.dance_move(rules.DANCE_LOOP_SEC + 2.0) == (0, pytest.approx(2.0))
+
+
+def test_pro_dance_page_view_and_page_switch():
+    t = tuning.Tuning(path=None)
+    assert t.page == tuning.PAGE_PARAMS
+    t.set_page(tuning.PAGE_DANCE)
+    assert t.page == tuning.PAGE_DANCE
+    t.set_page("nope")                                                  # 沒有這一頁：不變
+    assert t.page == tuning.PAGE_DANCE
+    assert tuning.dance_view(None)["state"] == "off"                    # Isaac 沒連線
+    idle = tuning.dance_view({"game": {}})
+    assert idle["state"] == "idle" and idle["move"] is None
+    test = tuning.dance_view({"dance": {"t": 21.0, "test": True}})       # 第二輪的第 5 秒
+    assert test["state"] == "test" and test["move"] == 0 and test["loop_t"] == pytest.approx(5.0)
+    assert tuning.dance_view({"dance": {"t": 9.0, "test": False}})["state"] == "round"
+
+
+# ---- 手臂寫字 ----
+aw = _load("mm_gripper_arm_writing", "arm_writing.py")
+
+
+def test_writing_glyphs_cover_miis_lab_centered():
+    strokes = aw.layout("Miis Lab", 0.5, 0.05, 0.3, 0.12)
+    assert {i for i, _ in strokes} == {0, 1, 2, 3, 5, 6, 7}             # 空白沒有筆畫
+    pts = np.vstack([p for _, p in strokes])
+    assert np.allclose(pts[:, 0], 0.5)                                  # 都在同一個平面上
+    assert 0.5 * (pts[:, 1].min() + pts[:, 1].max()) == pytest.approx(0.05)         # 左右置中
+    assert np.ptp(pts[:, 1]) == pytest.approx(aw.text_width("Miis Lab") * 0.12)
+    assert pts[:, 2].min() == pytest.approx(0.3, abs=0.002) and pts[:, 2].max() < 0.3 + 1.1 * 0.12
+    for _, p in strokes:                                                # 曲線取樣夠密：寫起來是平滑的線
+        assert np.linalg.norm(np.diff(p, axis=0), axis=1).max() < 0.05 * 0.12
+
+
+def test_writing_letters_join_up():
+    """連筆：小寫字的最後一點 = 下一個字的第一點（中間不用提筆）"""
+    strokes = aw.layout("Miis Lab", 0, 0, 0, 1.0)
+    by_letter = {}
+    for i, p in strokes:
+        by_letter.setdefault(i, []).append(p)
+    for i, j in ((0, 1), (1, 2), (2, 3), (5, 6), (6, 7)):
+        assert np.allclose(by_letter[i][0][-1], by_letter[j][0][0])
+
+
+def test_writing_plan_lifts_first_pen_only_on_strokes_and_ends_at_rest():
+    start, rest = np.array([0.6, 0.36, 0.16]), np.array([0.3, 0.42, 0.47])
+    plan = aw.WritingPlan("Miis Lab", start, 0.52, 0.0, 0.37, 0.115, speed=0.15, rest=rest)
+    dt = 1 / 120
+    ts = np.arange(0.0, plan.total + 0.5, dt)
+    poses = [plan.pose(t) for t in ts]
+    p = np.array([q[0] for q in poses])
+    assert np.allclose(p[0], start) and np.allclose(p[-1], rest) and poses[-1][4]     # 寫完停在 rest
+    assert p[0:40, 2].max() > start[2] and np.ptp(p[0:40, :2], axis=0).max() < 1e-3   # 先只往上抬，不水平移動
+    v = np.linalg.norm(np.diff(p, axis=0), axis=1) / dt
+    assert v.max() < 0.26                                                # 最快 = 提筆移動速度
+    pen = np.array([q[1] for q in poses])
+    assert np.allclose(p[pen, 0], 0.52)                                  # 下筆一定在寫字的平面上
+    assert v[pen[1:]].max() < 0.16                                       # 下筆最快 = speed
+    assert {q[3] for q in poses if q[1]} == set(range(plan.n_strokes))   # 每一筆都有寫到
+    letters = [q[2] for q in poses if q[1]]
+    assert letters == sorted(letters) and letters[0] == 0 and letters[-1] == 7     # 照順序寫
+    assert not pen[ts > plan.pen_end].any() and pen[ts < plan.pen_end].any()       # pen_end = 最後一筆寫完
+    assert plan.pen_end < plan.total
+
+
+def test_writing_splits_sharp_corners_but_not_curves():
+    m = aw.layout("M", 0, 0, 0, 1.0)[0][1]
+    assert len(aw._split_corners(m)) == 3                                # M 底部兩個折回的尖角
+    big_l = aw.layout("L", 0, 0, 0, 1.0)[0][1]
+    assert len(aw._split_corners(big_l)) == 1                            # L 兩個圈都是平滑的，一筆到底
+
+
+def test_dance_style_param_lives_on_the_dance_page():
+    t = tuning.Tuning(path=None)
+    cfg = type("Cfg", (), {"arm_mode": "rate", **{p.key: 1.0 for p in tuning.PARAMS if p.where == "local"}})()
+    cfg.arm_mode = "rate"
+    telem = {"params": {"dance_style": 2.0}, "param_defaults": {"dance_style": 2.0}}
+    params = [r[0] for r in t.rows(cfg, telem)]
+    dance = t.rows(cfg, telem, page="dance")
+    assert "dance_style" not in params and [r[0] for r in dance] == ["dance_style"]
+    assert dance[0][2] == "輪流（先跳舞、再寫字）"
+    assert t.adjust("dance_style", 1, cfg, telem=telem) == 0.0                     # 選項循環：輪流 -> 跳舞
+    assert t.isaac_params()["dance_style"] == 0.0
+
+
+def test_dance_view_for_writing():
+    v = tuning.dance_view({"dance": {"t": 4.0, "test": True, "style": "write", "text": "Miis Lab", "letter": 2,
+                                     "done": False, "progress": 0.3}})
+    assert v["style"] == "write" and v["letter"] == 2 and v["text"] == "Miis Lab" and v["move"] is None

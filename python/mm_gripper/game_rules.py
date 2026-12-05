@@ -109,3 +109,42 @@ def round_step(game, dt, total):
     game["result"] = {"reason": reason, "score": len(game["scored"]), "total": int(total),
                       "time_used": round(game["elapsed"], 1)}
     return reason
+
+
+# ---- 一局結束：手臂跳舞 ----
+DANCE_LOOP_SEC = 16.0
+DANCE_SWAY = 0.16           # 左右擺幅 (m)
+DANCE_ROCK = 0.07           # 前後擺幅 (m)
+DANCE_BOB = 0.05            # 點頭（往上）高度 (m)
+DANCE_TWIST_DEG = 40.0      # 手腕左右扭的角度
+DANCE_CLAP = 0.6            # 夾爪拍手合到多緊（0~1）
+# 每段 DANCE_LOOP_SEC / 2 秒：(名稱, 說明)
+DANCE_MOVES = (("搖擺拍手", "左右搖、前後晃、點頭，夾爪跟著開合"),
+               ("畫 8 字", "手張開在空中畫兩次 8 字，手腕跟著扭"))
+
+
+def dance_pose(t):
+    """一局結束後手臂跳舞的第 t 秒：(相對舞台中心的位移 [x, y, z] m, 手腕繞垂直軸轉角 °, 夾爪 0~1)。
+    16 秒一輪：前 8 秒左右搖擺、每秒前後晃 + 往上點一下、夾爪跟著拍手；後 8 秒手張開畫兩次 8 字、手腕跟著扭。
+    t = 0 時全部是 0（從原位平順地開始），兩段交接時位置、速度都接得上，不會突然頓一下"""
+    t = float(t) % DANCE_LOOP_SEC
+    if t < DANCE_LOOP_SEC / 2:
+        w = np.pi * t
+        off = np.array([DANCE_ROCK * np.sin(w), DANCE_SWAY * np.sin(w / 2), DANCE_BOB * np.sin(w) ** 2])
+        return off, DANCE_TWIST_DEG * float(np.sin(w / 2)), DANCE_CLAP * float(np.sin(w) ** 2)
+    th = np.pi * (t - DANCE_LOOP_SEC / 2) / 2           # 4 秒畫一個 8 字
+    off = np.array([DANCE_ROCK * np.sin(2 * th), DANCE_SWAY * np.sin(th), DANCE_BOB * 0.8 * np.sin(th) ** 2])
+    return off, DANCE_TWIST_DEG * float(np.sin(th)), 0.0
+
+
+def dance_move(t):
+    """跳到第 t 秒是哪一段舞步：(段的索引, 這一段跳了幾秒)"""
+    t = float(t) % DANCE_LOOP_SEC
+    seg = DANCE_LOOP_SEC / len(DANCE_MOVES)
+    i = min(int(t // seg), len(DANCE_MOVES) - 1)
+    return i, t - i * seg
+
+
+def smoothstep(x):
+    x = min(max(float(x), 0.0), 1.0)
+    return x * x * (3.0 - 2.0 * x)

@@ -33,7 +33,7 @@ import omni.physx
 import omni.timeline
 import omni.ui as ui
 import omni.usd
-from pxr import Gf, Usd, UsdGeom, Vt
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, Vt
 
 from isaacsim.core.prims import SingleRigidPrim
 
@@ -53,6 +53,8 @@ if _my_code_dir() not in sys.path:
 import game_rules as rules  # noqa: E402  遊戲 / 夾取的純邏輯（有單元測試）
 rules = importlib.reload(rules)             # Script Editor 重跑時拿到最新版
 import christmas_scene  # noqa: E402  setup 已載入（並 reload）過；小火車動畫要用同一份圖層紀錄
+import arm_writing  # noqa: E402  手臂寫字的字形 / 路徑（純邏輯，有單元測試）
+arm_writing = importlib.reload(arm_writing)
 
 # ------------------------------------------------------------
 # 0. 參數
@@ -70,7 +72,7 @@ MY_STALL_LEAD = 0.03          # 末端落後目標超過這麼多 = 跟不上 ->
 MY_HOME_SPEED = 0.25
 # 搖桿模式（指令帶 vel）：照速度連續移動。用 hand 的差分時每收到一個封包才前進一小段，
 # 約 30 Hz 的封包在 60 Hz 的模擬裡看起來一頓一頓的（「不夠絲滑」）
-MY_VEL_SMOOTH_SEC = 0.10      # 速度的平滑時間常數 (s)：起步 / 停下都是柔和的加減速，手抖也被濾掉
+MY_VEL_SMOOTH_SEC = 0.18      # 速度的平滑時間常數 (s)：起步 / 停下都是柔和的加減速，手抖也被濾掉（0.10 時錄影重播速度起伏多 40%）
 # 靠近減速：張開的指尖離物體 / 桌面 MY_SLOW_FAR 以內、而且還在靠近時，手臂跟手的比例逐漸降到 MY_SLOW_MIN
 # （MY_SLOW_NEAR 以內就是最慢）；往外離開時一律全速。快速撞上物體會穿模，最後對準也比較好對
 MY_SLOW_NEAR = 0.015
@@ -163,6 +165,9 @@ MY_ASSIST_LOST = 0.15
 # 三指的力只要不平衡（沒對準時一定不平衡），力量會透過「被固定的物體」直接推到手臂上，手臂越推越遠
 # （headless 實測：偏 2 cm 時 C 爪一直推，手臂往 -x 漂 12 cm）
 MY_ASSIST_GRIP_LEAD_DEG = 6.0
+# 夾住期間每一爪至少彎到這樣 (根部, 末段)：手勢端判斷成握拳就算夾住，但手輕輕握時手指彎曲度（套夾爪曲線後）
+# 可能只有一兩成，夾爪幾乎沒合、物體看起來浮在手指中間。合到碰到物體為止（上面的 LEAD 限制不會用力擠）
+MY_ASSIST_HOLD_GRIP = (0.8, 0.6)
 # 物體中心離 TCP 正下方軸線的水平距離上限 (m)：夾爪張開時指尖圍成約 15 cm 的圓。
 # 越大越容易夾到（0.11 = 偏 10 cm 也夾得到；0.09 = 要對到 8 cm 以內，稍微有點難度）
 MY_ASSIST_RADIUS = 0.11        # 原本 0.09：再簡單一點，偏 10 cm 也夾得到
@@ -188,6 +193,29 @@ MY_GAME_DURATION = 120.0      # 一局幾秒（2 分鐘）（手勢端按空白�
 MY_REST_SPEED = 0.05          # 小於這個速度 (m/s) 算靜止
 MY_HELD_LIFT = 0.02           # 物體離桌面超過這麼高、又在 TCP 附近 = 夾著
 MY_HELD_DIST = 0.18
+# 一局結束（結果畫面、等下一位按重新開始）時手臂跳舞：舞步見 game_rules.dance_pose。
+# 舞台在桌子中間上方（TCP 離桌面 30 cm 以上、離籃子夠遠），疊在籃子裡的禮物碰不到；夾著的東西第一拍就放開。
+# 下一位開始（reset_game / start_game）時回原位；手勢端握著離合、按回原位時也先停。
+# 專業模式的「手臂跳舞」頁可以直接試跳 / 試寫（dance_start / write_start / dance_stop 事件，MY_DANCE = False 時也能試）
+MY_DANCE = True
+MY_DANCE_STYLE = 2.0          # 一局結束時表演什麼：0 = 跳舞、1 = 寫字、2 = 輪流：先跳舞再寫字（專業模式「結束時表演」可以改）
+MY_DANCE_CENTER = np.array([0.50, 0.08, _TABLE_Z + 0.30])
+MY_DANCE_RAMP_SEC = 2.5       # 從停住的地方接到舞步的時間：前一半先往上抬，再水平移過去（壓低在禮物旁邊時不會掃到）
+# 寫字（arm_writing.py）：在桌子上方、面向鏡頭的垂直平面上寫 MY_WRITE_TEXT，夾爪走過的地方留下發光的筆跡，
+# 寫完停 MY_TRAIL_HOLD_SEC 秒後筆跡慢慢變細變暗消失（MY_TRAIL_FADE_SEC）；寫到一半換成跳舞 / 停止 / 開始下一局也一樣慢慢消失。
+# 字左右置中在鏡頭預設視角的正中間（桌子中線 y = 0）；最左邊的 M 在籃子上方，基線比疊滿的籃子高，碰不到禮物
+MY_WRITE_TEXT = "Miis Lab"
+MY_WRITE_PLANE_X = 0.52       # 寫字的平面（x 越大越靠近鏡頭）
+MY_WRITE_CENTER_Y = 0.0       # 整串字左右置中的位置 (y)：預設視角畫面正中間
+MY_WRITE_BASELINE = _TABLE_Z + 0.25
+MY_WRITE_EM = 0.115           # 大寫字高 (m)：Miis Lab 總寬 4.34 倍 ≈ 50 cm，最高的 L / b 頂到 z ≈ 0.49（工作範圍上限 0.50）
+MY_WRITE_SPEED = 0.15         # 下筆最快 (m/s)
+MY_WRITE_REST = np.array([0.30, 0.42, _TABLE_Z + 0.35])   # 寫完停在字的右後上方（實測這裡完全不擋字）
+MY_WRITE_PAUSE_SEC = 6.0      # 寫完停多久再重寫一次（一局結束還沒換人時）；要比筆跡停留 + 消失的時間長
+MY_TRAIL_WIDTH = 0.014
+MY_TRAIL_COLOR = (1.0, 0.45, 0.04)
+MY_TRAIL_HOLD_SEC = 1.0       # 寫完最後一筆後筆跡留多久才開始消失
+MY_TRAIL_FADE_SEC = 2.0       # 筆跡慢慢消失（變暗 + 變細）要多久
 MY_SPAWN_MIN = np.array([0.36, -0.12])   # 重新出現的範圍（會避開籃子）
 MY_SPAWN_MAX = np.array([0.62, 0.32])
 
@@ -230,14 +258,16 @@ MY_TUNABLE = {
     "assist_overlap": ("MY_ASSIST_MIN_OVERLAP", 0.0, 0.06),
     "assist_close": ("MY_ASSIST_CLOSE", 0.15, 0.95),
     "max_speed": ("MY_MAX_SPEED", 0.05, 0.80),
+    "dance_style": ("MY_DANCE_STYLE", 0.0, 2.0),
     "cam_speed": ("MY_ORBIT_SPEED_DEG", 10.0, 150.0),
 }
 MY_PARAM_DEFAULTS = {_k: float(globals()[_v[0]]) for _k, _v in MY_TUNABLE.items()}
 
 MY_GAME_CAMERA_FOCAL = 18.0
-# 算圖解析度比例：畫面一樣全螢幕，裡面用 0.6 倍解析度算再放大。路徑追蹤是瓶頸（RTX 3060、1920×1080：
-# 每張 65 ms ≈ 15 fps，操作起來一頓一頓的；0.6 倍 28 ms ≈ 36 fps、0.5 倍 24 ms）。物理 + Python 每步才 4 ms
-MY_RENDER_SCALE = 0.6
+# 算圖解析度比例：畫面一樣全螢幕，裡面用 0.8 倍解析度算再放大。路徑追蹤是瓶頸（RTX 3060、1920×1080：
+# 每張 65 ms ≈ 15 fps，操作起來一頓一頓的；0.75 倍 40 ms ≈ 25 fps、0.6 倍 28 ms ≈ 36 fps、0.5 倍 24 ms）。
+# 物理 + Python 每步才 4 ms。0.6 / 0.75 倍實際玩起來太模糊，用 0.8 倍
+MY_RENDER_SCALE = 0.8
 MY_USE_GAME_CAMERA = True
 
 # ------------------------------------------------------------
@@ -489,6 +519,13 @@ my = {
     "attach_z": 0.0,
     # 一局遊戲：state / duration / elapsed / scored / timers / result 見 game_rules.new_game；score = len(scored)
     "game": dict(rules.new_game(), state="off", score=0, held=None, fallen={}),
+    "dance": None,                 # 跳舞中：{"t": 跳了幾秒, "start": 開始時的目標點, "rot0": 開始時的姿態}
+    "dance_test": None,            # 專業模式按了「試跳舞」/「試寫字」："dance" / "write"；不用等一局結束，手勢也不控制手臂，
+                                   # 直到停止 / 回原位 / 重新開始
+    "trail": [],                   # 寫字的筆跡：[(第幾筆, [點, ...]), ...]
+    "trail_dirty": False,
+    "trail_fade": None,            # 筆跡消失中：已經消失了幾秒；None = 沒在消失
+    "trail_pad": False,            # 消失中每一步切換「最後一點多重複一次」（見 _my_trail_fade_step）
 }
 _my_rng = np.random.default_rng()
 
@@ -538,6 +575,87 @@ def _my_build_markers():
 
 
 _my_target_prim, _my_ring = _my_build_markers()
+
+
+def _my_build_trail():
+    """寫字的筆跡：一條發光的線（每一筆一段 BasisCurves），session layer，純視覺"""
+    path = f"{MY_MARKER_ROOT}/write_trail"
+    with Usd.EditContext(_my_stage, _my_stage.GetSessionLayer()):
+        curves = UsdGeom.BasisCurves.Define(_my_stage, path)
+        curves.CreateTypeAttr(UsdGeom.Tokens.linear)
+        curves.CreateWidthsAttr(Vt.FloatArray([MY_TRAIL_WIDTH]))
+        curves.SetWidthsInterpolation(UsdGeom.Tokens.constant)
+        curves.CreateDisplayColorAttr(Vt.Vec3fArray([Gf.Vec3f(*MY_TRAIL_COLOR)]))
+        curves.CreatePointsAttr(Vt.Vec3fArray())
+        curves.CreateCurveVertexCountsAttr(Vt.IntArray())
+        mat = UsdShade.Material.Define(_my_stage, f"{path}_mat")
+        shader = UsdShade.Shader.Define(_my_stage, f"{path}_mat/Shader")
+        shader.CreateIdAttr("UsdPreviewSurface")
+        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f)
+        shader.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f)
+        mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+        UsdShade.MaterialBindingAPI.Apply(curves.GetPrim()).Bind(mat)
+        UsdGeom.Imageable(curves.GetPrim()).MakeInvisible()
+    return curves, shader
+
+
+def _my_trail_look(k):
+    """筆跡的粗細 / 亮度：k = 1 原本的樣子、0 = 看不見。發光掉得比粗細快（k³）：像煙火線先暗下來、再慢慢變細不見"""
+    with Usd.EditContext(_my_stage, _my_stage.GetSessionLayer()):
+        _my_trail.GetWidthsAttr().Set(Vt.FloatArray([MY_TRAIL_WIDTH * k]))
+        _my_trail_shader.GetInput("diffuseColor").Set(Gf.Vec3f(*(k * c for c in MY_TRAIL_COLOR)))
+        _my_trail_shader.GetInput("emissiveColor").Set(Gf.Vec3f(*(2.0 * k ** 3 * c for c in MY_TRAIL_COLOR)))
+
+
+def _my_trail_clear():
+    """筆跡立刻清掉（開始寫新的一次），停止消失、恢復原本的粗細亮度"""
+    my["trail"], my["trail_dirty"] = [], True
+    if my["trail_fade"] is not None:
+        my["trail_fade"] = None
+        _my_trail_look(1.0)
+
+
+def _my_trail_fade_start():
+    """筆跡開始慢慢消失（已經在消失 / 沒有筆跡就不用）"""
+    if my["trail"] and my["trail_fade"] is None:
+        my["trail_fade"] = 0.0
+
+
+def _my_trail_fade_step(dt):
+    """消失中：smoothstep 變細變暗，消失完清掉筆跡。
+    RTX 在曲線點數沒變時不會跟著更新粗細（一直改就一直不更新），所以每一步切換最後一點重複 / 不重複，讓它重建曲線"""
+    if my["trail_fade"] is None:
+        return
+    my["trail_fade"] += dt
+    k = 1.0 - rules.smoothstep(my["trail_fade"] / MY_TRAIL_FADE_SEC)
+    if k > 0.0:
+        _my_trail_look(k)
+        my["trail_pad"] = not my["trail_pad"]
+        _my_update_trail(pad=my["trail_pad"])
+    else:
+        _my_trail_clear()
+
+
+def _my_update_trail(pad=False):
+    """把記錄的筆跡寫進 USD（每一筆至少兩個點才畫得出來）；pad = 最後一點多重複一次（看起來一樣，點數不同）"""
+    strokes = [pts for _, pts in my["trail"] if len(pts) >= 2]
+    if pad and strokes:
+        strokes[-1] = strokes[-1] + [strokes[-1][-1]]
+    with Usd.EditContext(_my_stage, _my_stage.GetSessionLayer()):
+        _my_trail.GetPointsAttr().Set(Vt.Vec3fArray([Gf.Vec3f(*map(float, q)) for pts in strokes for q in pts]))
+        _my_trail.GetCurveVertexCountsAttr().Set(Vt.IntArray([len(pts) for pts in strokes]))
+        img = UsdGeom.Imageable(_my_trail.GetPrim())
+        img.MakeVisible() if strokes else img.MakeInvisible()
+    my["trail_dirty"] = False
+
+
+_my_trail, _my_trail_shader = _my_build_trail()
+_my_trail_look(1.0)
+_my_write_far = [q for _, pts in arm_writing.layout(MY_WRITE_TEXT, MY_WRITE_PLANE_X, MY_WRITE_CENTER_Y, MY_WRITE_BASELINE,
+                                                     MY_WRITE_EM) for q in pts
+                 if np.linalg.norm(_my_clamp_workspace(q) - q) > 1e-4]
+if _my_write_far:
+    print(f"[MY] ⚠️ 寫字的範圍有 {len(_my_write_far)} 個點超出手臂可達範圍（字會變形），請調 MY_WRITE_* ：{np.round(_my_write_far[0], 3)}")
 _my_ring_ready = None
 
 
@@ -650,7 +768,9 @@ def _my_jaw_targets(jaw, t2, t3):
 
 def _my_desired_gripper():
     out = {}
+    hold = MY_ASSIST_HOLD_GRIP if my["attached"] is not None else (0.0, 0.0)
     for jaw, (t2, t3) in my["grip_cmd"].items():
+        t2, t3 = max(float(t2), hold[0]), max(float(t3), hold[1])
         out.update(_my_jaw_targets(jaw, float(np.clip(t2, 0, 1)), float(np.clip(t3, 0, 1))))
     out.update(MY_SPREAD_FIXED)
     return {n: float(np.clip(v, *_my_grip_lim[n])) for n, v in out.items() if n in _my_grip_lim}
@@ -902,6 +1022,7 @@ def _my_spawn_xy(i, tcp, others):
 def my_reset_game(start=False):
     """物體放回桌上、分數歸零。start=True：開始一局（計時 MY_GAME_DURATION 秒）；False：練習（不計時）"""
     g = my["game"]
+    my["dance_test"] = None
     if not MY_GAME_ENABLED:
         g["state"] = "off"
         return
@@ -973,6 +1094,7 @@ print(f"[MY] 等待手勢指令 UDP {MY_BIND_HOST}:{MY_CMD_PORT}")
 def my_go_home():
     """手臂回原位，視角也回到初始位置（H、雙手舉高、面板的「回原位」按鈕都走這裡）"""
     my["homing"] = True
+    my["dance_test"] = None
     print("[MY] 回原位")
     my_reset_camera()
 
@@ -1003,6 +1125,12 @@ def _my_handle_event(msg):
         my_reset_game(start=True)
     elif ev == "reset_camera":
         my_reset_camera()
+    elif ev == "dance_start":
+        my["dance_test"], my["homing"] = "dance", False
+    elif ev == "write_start":
+        my["dance_test"], my["homing"] = "write", False
+    elif ev == "dance_stop":
+        my["dance_test"] = None
 
 
 def _my_apply_params(params):
@@ -1080,6 +1208,7 @@ def _my_send_telem(tcp):
         "yaw_deg": (my_cam["azim"] + 180.0) % 360.0,
         "cam": {"azim": round(my_cam["azim"], 1), "elev": round(my_cam["elev"], 1), "dist": round(my_cam["dist"], 2)},
         "homing": my["homing"],
+        "dance": _my_dance_telem(),
         "space": my["space_presses"],               # Isaac 視窗按空白鍵的次數（launch_mm_gripper.py 轉給手勢端）
         "grip_meas": meas,
         "grab_ready": MY_OBJECTS[my["grab_ready"]]["name"] if my["grab_ready"] is not None else None,
@@ -1245,11 +1374,119 @@ def _my_recover_from_nan():
     my["target_pos"] = my["home_tcp"].copy()
     my["pending"][:] = 0.0
     my["last_hand"], my["clutch_id"], my["homing"] = None, None, False
+    if my["dance"] is not None:
+        my["target_rot"], my["dance"] = my["dance"]["rot0"], None
+    my["dance_test"] = None
     for j in my["grip_cmd"]:
         my["grip_cmd"][j] = np.zeros(2)
     my["grip_target"] = {n: float(OPEN_POSITION.get(n, 0.0)) for n in _my_grip_names}
     for i, o in enumerate(MY_OBJECTS):
         _my_place_object(i, o["xy"])
+
+
+def _my_round_style(d):
+    """一局結束後表演哪一種：MY_DANCE_STYLE 0 = 跳舞、1 = 寫字、2 = 輪流。
+    輪流：同一段結果畫面裡先跳一輪舞，再寫一次 Miis Lab（寫完、筆跡消失、停一下），再跳…"""
+    k = int(round(MY_DANCE_STYLE))
+    if k != 2:
+        return "write" if k == 1 else "dance"
+    if d is None:
+        return "dance"
+    if d["style"] == "dance" and d["t"] >= rules.DANCE_LOOP_SEC:
+        return "write"
+    if d["style"] == "write" and d["plan"] is not None and d["t"] - d["plan_t0"] > d["plan"].total + MY_WRITE_PAUSE_SEC:
+        return "dance"
+    return d["style"]
+
+
+def _my_write_plan(start):
+    return arm_writing.WritingPlan(MY_WRITE_TEXT, start, MY_WRITE_PLANE_X, MY_WRITE_CENTER_Y, MY_WRITE_BASELINE,
+                                   MY_WRITE_EM, MY_WRITE_SPEED, rest=MY_WRITE_REST)
+
+
+def _my_dance_telem():
+    d = my["dance"]
+    if d is None:
+        return None
+    out = {"t": round(d["t"], 2), "test": bool(my["dance_test"]), "style": d["style"]}
+    if d["style"] == "write" and d.get("plan") is not None:
+        plan, t = d["plan"], d["t"] - d["plan_t0"]
+        _, pen, letter, _, done = plan.pose(t)
+        out.update(text=MY_WRITE_TEXT, letter=letter, done=done, progress=round(min(t / plan.total, 1.0), 3))
+    return out
+
+
+def _my_dance_step(dt):
+    """一局結束、等下一位開始時手臂跳舞或寫字（專業模式也可以試）。回傳這一步目標點的前饋速度；沒在表演回傳 None"""
+    c = my["cmd"]
+    following = time.monotonic() - my["cmd_t"] < MY_WATCHDOG_SEC and c["clutch"] and my["enabled"]
+    finished = MY_DANCE and my["game"]["state"] == rules.GAME_FINISHED and not following
+    want = not my["homing"] and (my["dance_test"] or finished)
+    d = my["dance"]
+    if not want:
+        if d is not None:
+            my["dance"] = None
+            my["target_rot"] = d["rot0"]
+            for j in my["grip_cmd"]:
+                my["grip_cmd"][j] = np.zeros(2)
+            if my["game"]["state"] != rules.GAME_FINISHED or not MY_DANCE:
+                my["homing"] = True                 # 下一位玩家從原位開始（停止試跳也回原位）
+            if d["style"] == "write":
+                _my_trail_fade_start()              # 停止寫字：筆跡慢慢消失
+            print("[MY] 停止跳舞" if d["style"] == "dance" else "[MY] 停止寫字（筆跡慢慢消失）")
+        return None
+    style = my["dance_test"] or _my_round_style(d)
+    if d is None or d["style"] != style:            # 開始表演，或換了另一種（試跳時換 / 輪流換下一種）
+        if d is not None and d["style"] == "write":
+            _my_trail_fade_start()                  # 寫字換成跳舞：筆跡慢慢消失
+        rot0 = my["target_rot"].copy() if d is None else d["rot0"]
+        d = my["dance"] = {"t": 0.0, "start": my["target_pos"].copy(), "rot0": rot0, "style": style, "plan": None}
+        what = "跳舞" if style == "dance" else f"寫 {MY_WRITE_TEXT}"
+        print(f"[MY] 試跳：手臂{what}（停止後回原位）" if my["dance_test"] else f"[MY] 一局結束：手臂{what}（下一位開始時回原位）")
+    d["t"] += dt
+    if style == "write":
+        new, grip = _my_write_step(d), 0.0
+        my["target_rot"] = d["rot0"]
+    else:
+        off, twist_deg, grip = rules.dance_pose(d["t"])
+        ramp = MY_DANCE_RAMP_SEC
+        s_z = rules.smoothstep(d["t"] / (0.5 * ramp))
+        s_xy = rules.smoothstep((d["t"] - 0.4 * ramp) / (0.6 * ramp))
+        goal = _my_clamp_workspace(MY_DANCE_CENTER + off)
+        new = d["start"] + np.array([s_xy, s_xy, s_z]) * (goal - d["start"])
+        half = math.radians(twist_deg) * s_xy / 2
+        my["target_rot"] = _my_quat_mul(np.array([math.cos(half), 0.0, 0.0, math.sin(half)]), d["rot0"])
+    v_ff = (new - my["target_pos"]) / dt
+    my["target_pos"] = new
+    for j in my["grip_cmd"]:
+        my["grip_cmd"][j] = np.array([grip, grip * 0.8])
+    my["pending"][:] = 0.0
+    my["last_hand"] = None
+    my["limit"][:] = False
+    return v_ff
+
+
+def _my_write_step(d):
+    """寫字：照 arm_writing 的路徑走；下筆時把筆尖的目標點記成筆跡（夾爪實際位置追蹤時會晃幾 mm，筆跡用目標點比較平順，
+    夾爪離目標平均 2 mm，看不出筆跡跟夾爪錯開）。
+    寫完最後一筆停 MY_TRAIL_HOLD_SEC 秒，筆跡開始慢慢消失；寫完停 MY_WRITE_PAUSE_SEC 秒再重寫"""
+    plan = d["plan"]
+    if plan is None or d["t"] - d["plan_t0"] > plan.total + MY_WRITE_PAUSE_SEC:
+        plan = d["plan"] = _my_write_plan(my["target_pos"].copy())
+        d["plan_t0"] = d["t"]
+        _my_trail_clear()                           # 開始寫字：上一次還沒消失完的筆跡清掉
+    t = d["t"] - d["plan_t0"]
+    if t > plan.pen_end + MY_TRAIL_HOLD_SEC:
+        _my_trail_fade_start()
+    pos, pen, _, stroke, _ = plan.pose(t)
+    if pen:
+        if not my["trail"] or my["trail"][-1][0] != stroke:
+            my["trail"].append((stroke, []))
+        pts = my["trail"][-1][1]
+        if not pts or np.linalg.norm(pos - pts[-1]) > 0.002:
+            pts.append(np.asarray(pos, dtype=float).copy())
+            my["trail_dirty"] = True
+    return pos
 
 
 def _my_ik(tcp, rot, r_off, dt, v_ff):
@@ -1320,7 +1557,10 @@ def _my_step(dt):
     _my_camera_step(dt, c["cam_orbit"] if alive else 0.0, c["cam_zoom"] if alive else 0.0)
     tcp, rot, r_off = _my_read_tcp()
 
-    if my["homing"]:
+    v_dance = _my_dance_step(dt)
+    if v_dance is not None:
+        v_ff = v_dance
+    elif my["homing"]:
         d = my["home_tcp"] - my["target_pos"]
         n = np.linalg.norm(d)
         stp = MY_HOME_SPEED * dt
@@ -1361,6 +1601,11 @@ def _my_step(dt):
     if MY_GAME_ENABLED:
         _my_game_step(dt, tcp)
     _my_set_pos(_my_target_prim, my["target_pos"])
+    _my_trail_fade_step(dt)
+    if my["trail_dirty"]:
+        my["trail_n"] = my.get("trail_n", 0) + 1
+        if my["trail_n"] % 3 == 0 or not my["trail"]:   # 筆跡每 3 步更新一次 USD 就夠順
+            _my_update_trail()
     _my_update_ring(tcp)
     if MY_SHOW_OUTLINE:
         _my_update_outlines()
@@ -1435,7 +1680,9 @@ def _my_update_ui(tcp, now):
     else:
         _my_set_label("link", f"指令中斷 {age:.1f} 秒：手臂停住、夾爪維持", "clay")
     edge = my["limit"].any()
-    state = "回原位中" if my["homing"] else ("跟隨中" if c["clutch"] and age < MY_WATCHDOG_SEC else "停住")
+    state = ("寫字中" if my["dance"]["style"] == "write" else "跳舞中") if my["dance"] is not None else \
+        "回原位中" if my["homing"] else \
+        ("跟隨中" if c["clutch"] and age < MY_WATCHDOG_SEC else "停住")
     _my_set_label("arm", f"{state}　末端 ({tcp[0]:.2f}, {tcp[1]:.2f}, {tcp[2]:.2f})" + ("　到達邊界" if edge else ""),
                   "clay" if edge else ("sage" if state == "跟隨中" else "stone"))
     gc = my["grip_cmd"]

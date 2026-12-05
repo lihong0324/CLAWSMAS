@@ -265,14 +265,25 @@ class Hud:
     def _draw_params(self, img, info, x0, side, h, s):
         pad = int(18 * s)
         cv2.line(img, (x0, 0), (x0, h), SHADE, max(1, int(2 * s)))
-        self.text.put(img, "參數調整", (x0 + pad, int(26 * s)), 22 * s, IVORY, "lm", weight="regular")
-        self.text.put(img, "用滑鼠按 − / ＋，自動存檔；黃色標題 = 改過（跟預設不同）", (x0 + pad, int(58 * s)), 13 * s, STONE,
-                      "lm")
+        self.text.put(img, "專業模式", (x0 + pad, int(24 * s)), 22 * s, IVORY, "lm", weight="regular")
+        pages = info.get("pages") or (("params", "參數"),)
+        page = info.get("page", "params")
+        tab_w = (side - 2 * pad) // len(pages)
+        for i, (name, label) in enumerate(pages):
+            tx = x0 + pad + i * tab_w
+            self._button(img, (tx, int(42 * s), tx + tab_w - int(6 * s), int(72 * s)), label, ("page", name), s,
+                         on=name == page, size=15)
+        if page == "dance":
+            self._draw_dance_page(img, info, x0, side, h, s)
+            return
         rows = info.get("params") or []
         bw, bh = int(46 * s), int(30 * s)
         y = int(84 * s)
-        row_h = int(min(64 * s, (h - y - int(70 * s)) / max(len(rows), 1)))     # 列數多的時候擠一點，按鈕不會超出畫面
-        for key, label, value, enabled, default in rows:
+        avail = (h - y - int(70 * s)) / max(len(rows), 1)
+        if avail < 60 * s:
+            # 列數多、兩行放不下（標題會跟按鈕疊在一起）：改成一行，標題在左（括號裡的說明省略）、− 數值 ＋ 在右
+            y = self._draw_param_rows_compact(img, rows, x0 + pad, x0 + side - pad, y, avail, s)
+        for key, label, value, enabled, default in rows if avail >= 60 * s else ():
             # 跟預設值不一樣：標題變色，右邊寫預設值（存檔裡的舊值會一直蓋掉程式的預設值，要看得出來）
             self.text.put(img, label, (x0 + pad, y + int(12 * s)), 15 * s,
                           (SAND if default else IVORY) if enabled else STONE, "lm")
@@ -284,11 +295,109 @@ class Hud:
                          enabled=enabled, size=20)
             self.text.put(img, value, (x0 + side // 2, by + bh // 2), 20 * s, SAND if enabled else STONE, "cm",
                           weight="regular")
-            y += row_h
+            y += int(min(64 * s, avail))
         y += int(6 * s)
         self._button(img, (x0 + pad, y, x0 + side - pad, y + bh), "全部恢復預設值", ("reset",), s)
         if not info.get("isaac_ok"):
             self.text.put(img, "Isaac 還沒連線：灰色的要連線後才能調", (x0 + pad, y + bh + int(22 * s)), 12 * s, CLAY, "lm")
+        else:
+            self.text.put(img, "用滑鼠按 − / ＋，自動存檔；黃色標題 = 改過（跟預設不同）", (x0 + pad, y + bh + int(22 * s)),
+                          12 * s, STONE, "lm")
+
+    def _draw_param_rows_compact(self, img, rows, x, right, y, avail, s):
+        """參數一列一行：標題（改過 = 黃色）在左，− 數值 ＋ 在右。回傳畫完之後的 y"""
+        row_h = int(min(44 * s, avail))
+        bw, bh, val_w = int(34 * s), int(min(28 * s, row_h - 4)), int(96 * s)
+        for key, label, value, enabled, default in rows:
+            cy = y + row_h // 2
+            self.text.put(img, label.split("（")[0], (x, cy), 14 * s, (SAND if default else IVORY) if enabled else STONE,
+                          "lm")
+            plus_x0 = right - bw
+            minus_x0 = plus_x0 - val_w - bw
+            self._button(img, (minus_x0, cy - bh // 2, minus_x0 + bw, cy + bh // 2), "−", ("param", key, -1), s,
+                         enabled=enabled, size=18)
+            self._button(img, (plus_x0, cy - bh // 2, right, cy + bh // 2), "＋", ("param", key, 1), s,
+                         enabled=enabled, size=18)
+            self.text.put(img, value.split("（")[0], (minus_x0 + bw + val_w // 2, cy), 16 * s, SAND if enabled else STONE, "cm",
+                          weight="regular")
+            y += row_h
+        return y
+
+    def _draw_dance_page(self, img, info, x0, side, h, s):
+        """手臂跳舞頁：一局結束時表演什麼（跳舞 / 寫字）、試跳 / 試寫，看目前跳到哪一段、寫到哪個字"""
+        pad = int(18 * s)
+        view = info.get("dance") or {"state": "off", "moves": ()}
+        state = view["state"]
+        x, right = x0 + pad, x0 + side - pad
+        self.text.put(img, "一局結束（結果畫面）時手臂會表演；試跳時手勢不會控制手臂", (x, int(92 * s)), 12 * s, STONE, "lm")
+        y = int(108 * s)
+        bw, bh = int(46 * s), int(30 * s)
+        for key, label, value, enabled, default in info.get("dance_rows") or []:
+            self.text.put(img, label, (x, y + int(12 * s)), 15 * s, IVORY if enabled else STONE, "lm")
+            by = y + int(26 * s)
+            self._button(img, (x, by, x + bw, by + bh), "−", ("param", key, -1), s, enabled=enabled, size=20)
+            self._button(img, (right - bw, by, right, by + bh), "＋", ("param", key, 1), s, enabled=enabled, size=20)
+            self.text.put(img, value, ((x + right) // 2, by + bh // 2), 17 * s, SAND if enabled else STONE, "cm",
+                          weight="regular")
+            y += int(66 * s)
+        writing = view.get("style") == "write"
+        status = {"off": "Isaac 還沒連線", "idle": "停住",
+                  "test": "試寫字中" if writing else "試跳舞中",
+                  "round": "寫字中（一局結束）" if writing else "跳舞中（一局結束）"}[state]
+        self.text.put(img, status, (x, y + int(14 * s)), 22 * s, SAND if state in ("test", "round") else IVORY, "lm",
+                      weight="regular")
+        y += int(36 * s)
+        if writing:
+            text, letter, done = view.get("text") or "", view.get("letter"), view.get("done")
+            cell = (right - x) // max(len(text), 1)
+            for i, ch in enumerate(text):
+                cx = x + cell * i + cell // 2
+                lit = done or (letter is not None and i <= letter)
+                self.text.put(img, ch, (cx, y + int(22 * s)), 30 * s, SAND if lit else STONE, "cm", weight="regular")
+                if not done and letter == i:
+                    cv2.rectangle(img, (cx - cell // 2 + 4, y + int(44 * s)), (cx + cell // 2 - 4, y + int(48 * s)), SAND, -1)
+            y += int(60 * s)
+            line = "寫完了，筆跡慢慢消失" if done else (f"寫第 {letter + 1} 個字「{text[letter]}」"
+                                                      if letter is not None and text else "移到寫字的位置")
+            self.text.put(img, line, (x, y), 14 * s, IVORY, "lm")
+            y += int(14 * s)
+            cv2.rectangle(img, (x, y), (right, y + int(6 * s)), STONE, 1)
+            cv2.rectangle(img, (x, y), (x + int((right - x) * view.get("progress", 0.0)), y + int(6 * s)), IVORY, -1)
+        elif view.get("move") is not None:
+            for i, (name, hint) in enumerate(view.get("moves") or ()):
+                on = view["move"] == i
+                bh2 = int(62 * s)
+                cv2.rectangle(img, (x, y), (right, y + bh2), SAND if on else STONE, max(1, int((2 if on else 1) * s)),
+                              cv2.LINE_AA)
+                self.text.put(img, f"{i + 1}. {name}", (x + int(12 * s), y + int(16 * s)), 16 * s,
+                              SAND if on else IVORY, "lm", weight="regular")
+                self.text.put(img, hint, (x + int(12 * s), y + int(38 * s)), 12 * s, STONE, "lm")
+                if on:
+                    frac = min(view["move_t"] / view["move_sec"], 1.0)
+                    cv2.rectangle(img, (x + int(12 * s), y + int(50 * s)),
+                                  (x + int(12 * s) + int((right - x - int(24 * s)) * frac), y + int(55 * s)), SAND, -1)
+                y += bh2 + int(8 * s)
+            self.text.put(img, f"這一輪 {view['loop_t']:.1f} / {view['loop_sec']:.0f} 秒", (x, y + int(10 * s)), 14 * s,
+                          IVORY, "lm")
+        else:
+            for title, hint in (("跳舞", "搖擺拍手 → 畫 8 字，16 秒一輪"),
+                                ("寫 Miis Lab", "在空中寫草寫字，寫完筆跡慢慢消失")):
+                self.text.put(img, title, (x, y + int(12 * s)), 16 * s, IVORY, "lm", weight="regular")
+                self.text.put(img, hint, (x, y + int(32 * s)), 12 * s, STONE, "lm")
+                y += int(50 * s)
+        bh = int(36 * s)
+        by = h - int(96 * s)
+        if state == "test":
+            self._button(img, (x, by, right, by + bh), "停止，回原位", ("dance", "stop"), s, size=16)
+        else:
+            mid = (x + right) // 2
+            self._button(img, (x, by, mid - int(5 * s), by + bh), "試跳舞", ("dance", "start"), s, on=True,
+                         enabled=state != "off", size=16)
+            self._button(img, (mid + int(5 * s), by, right, by + bh), "試寫字", ("dance", "write"), s, on=True,
+                         enabled=state != "off", size=16)
+        note = {"round": "一局結束的表演：下一位開始時會停", "off": "Isaac 連線後才能試"}.get(
+            state, "寫完 / 換成跳舞 / 停止時，筆跡會慢慢消失")
+        self.text.put(img, note, (x, by + bh + int(22 * s)), 12 * s, CLAY if state == "off" else STONE, "lm")
 
     # ------------------------------------------------------------------
     def _draw_skeleton(self, img, lm, color, s):
