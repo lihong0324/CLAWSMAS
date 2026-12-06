@@ -25,6 +25,10 @@
 #    "cam_orbit": ±1, "cam_zoom": ±1,   左手比食指：環繞 / 放大縮小（速度）
 #    "paused": false,
 #    "params": {"assist_radius": 0.09, ...} | 省略    專業模式調整的 Isaac 端參數（每個封包都帶，掉包也沒關係）
+#    "tutorial": {"index": 3, "total": 8, "title": "...", "hint": "...", "done": false} | 省略
+#                             新手教學目前這一步（同手勢端畫面的教學框），Isaac 的螢幕 1 也顯示；沒在教學 = 省略
+#    "stage": "calib" | "tutorial" | "ready" | "play" | "result" | 省略
+#                             手勢端的遊戲流程（ready = 「準備好了！」等空白鍵，螢幕 1 也顯示）
 #    "event": "home" | "reset_game" | "start_game" | "reset_camera" | "dance_start" | "write_start" | "dance_stop" | null,
 #                             reset_game = 分數歸零 + 物體放回桌上；dance_start / write_start / dance_stop = 試跳舞 / 試寫字 / 停止（專業模式）
 #    "event_id": 7}           UDP 可能掉包，同一事件會在後續封包重複帶 EVENT_REPEAT_SEC 秒，用 event_id 去重
@@ -78,7 +82,8 @@ def _r(v, n=4):
 
 
 def make_cmd(seq, sid, clutch, clutch_id, hand, grip, cam_orbit=0.0, cam_zoom=0.0,
-             paused=False, event=None, event_id=0, params=None, grasp=None, vel=None):
+             paused=False, event=None, event_id=0, params=None, grasp=None, vel=None, tutorial=None,
+             stage=None):
     msg = {
         "type": "cmd", "seq": int(seq), "t": time.time(), "sid": int(sid),
         "clutch": bool(clutch), "clutch_id": int(clutch_id),
@@ -93,6 +98,12 @@ def make_cmd(seq, sid, clutch, clutch_id, hand, grip, cam_orbit=0.0, cam_zoom=0.
         msg["vel"] = [_r(v) for v in vel]
     if grasp is not None and grip is not None:
         msg["grasp"] = _r(grasp, 3)
+    if tutorial:
+        msg["tutorial"] = {"index": int(tutorial["index"]), "total": int(tutorial["total"]),
+                           "title": str(tutorial["title"]), "hint": str(tutorial["hint"]),
+                           "done": bool(tutorial.get("done"))}
+    if stage:
+        msg["stage"] = str(stage)
     return msg
 
 

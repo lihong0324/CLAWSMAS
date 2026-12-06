@@ -69,7 +69,7 @@ def show(name, frame):
 def wait(delay):
     return ord("q") if states and states[-1]["mode"] == "pro" else -1
 
-def send(link, out, paused, params=None):
+def send(link, out, paused, params=None, tutorial=None, stage=None):
     commands.append((paused, link._event))
 
 clock = [0.0]

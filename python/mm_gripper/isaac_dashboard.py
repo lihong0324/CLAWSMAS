@@ -21,6 +21,7 @@ RED = 0xFF1330EC
 RED_TEXT = 0xFF0018AE
 MUTED = 0xFF414144
 OBJECT_NAMES = {"cube": "方塊", "cylinder": "圓柱", "bar": "長條"}
+TUTORIAL_STALE_SEC = 1.0           # 手勢端這麼久沒送指令（關掉了）就不顯示教學卡
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,8 @@ class DashboardState:
     time_left: float = 0.0
     scored: tuple = ()                 # 在籃子裡的物體（顯示名稱）
     result: dict | None = None
+    tutorial: dict | None = None       # 新手教學這一步 {"index", "total", "title", "hint", "done"}
+    ready: bool = False                # 手勢端停在「準備好了！」（教學結束、等空白鍵開始）
 
     @property
     def placed_text(self):
@@ -90,6 +93,23 @@ a physically open gripper. Overclose is valid controller output, capped at 100%.
     return 1.0 - sum(max(0.0, min(1.0, value)) for value in values) / 3.0
 
 
+def _gesture_alive(state):
+    """手勢端還在送指令（關掉了就不要一直掛著舊的教學 / 準備好了）"""
+    return time.monotonic() - float(state.get("cmd_t", -1e9)) <= TUTORIAL_STALE_SEC
+
+
+def _tutorial(state):
+    """手勢端送來的新手教學這一步；手勢端沒在送（關掉了）或格式不對 = None"""
+    tut = state.get("tutorial")
+    if not isinstance(tut, dict) or not _gesture_alive(state):
+        return None
+    try:
+        return {"index": int(tut["index"]), "total": int(tut["total"]), "title": str(tut["title"]),
+                "hint": str(tut.get("hint", "")), "done": bool(tut.get("done"))}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def dashboard_state(shared_globals, measured):
     state = shared_globals.get("my", {})
     game = state.get("game", {})
@@ -103,7 +123,8 @@ def dashboard_state(shared_globals, measured):
         mode_text="已暫停" if state.get("cmd", {}).get("paused") else "遊玩模式",
         game_state=game.get("state", "off"),
         time_left=float(game.get("duration", 0.0)) - float(game.get("elapsed", 0.0)),
-        scored=scored, result=game.get("result"),
+        scored=scored, result=game.get("result"), tutorial=_tutorial(state),
+        ready=state.get("stage") == "ready" and _gesture_alive(state),
     )
 
 
@@ -233,7 +254,7 @@ class IsaacDashboard:
                         self._header.set_build_fn(self._build_header)
                         self._top_rule = ui.Rectangle(height=2, style={"background_color": INK})
                         self._middle = ui.Frame()
-                        self._middle.set_build_fn(self._build_result)
+                        self._middle.set_build_fn(self._build_middle)
                         self._bottom_rule = ui.Rectangle(height=2, style={"background_color": INK})
                         self._footer = ui.Frame(height=self._layout.footer_height)
                         self._footer.set_build_fn(self._build_footer)
@@ -353,6 +374,63 @@ class IsaacDashboard:
                     ui.Spacer()
                 ui.Spacer(width=32 * s)
 
+    def _build_middle(self):
+        """Cards over the scene's top-left corner: the tutorial step, or the result once a round has finished.
+
+        The corner shows only the houses and trees: in the default view the arm never reaches it,
+        whether it is above a gift, gripping one, or above the basket (headless captures of every
+        tutorial position), and it is not under the clock / score in the header's right half.
+        """
+        tut = self._state.tutorial
+        if tut is not None:
+            self._build_card("新手教學", "完成" if tut["done"] else f"第 {tut['index']} / {tut['total']} 步",
+                             tut["title"], tut["hint"], steps=(tut["total"], tut["total"] if tut["done"] else tut["index"]))
+        elif self._state.ready:
+            self._build_card("準備開始", "", "準備好了！",
+                             "一局 2 分鐘：把桌上的禮物全部夾進籃子。開始時禮物放回原位、分數歸零", key="按空白鍵開始遊戲")
+        else:
+            self._build_result()
+
+    def _build_card(self, kicker, corner, title, hint, steps=None, key=None):
+        """左上角的提示卡（新手教學 / 準備好了）：小標、右上角進度文字、進度格、標題、說明（各最多兩行）、按鍵提示"""
+        ui, s = self._ui, self._layout.scale
+        with ui.VStack():
+            ui.Spacer(height=32 * s)
+            with ui.HStack(height=(250 + (36 if key else 0)) * s):
+                ui.Spacer(width=40 * s)
+                with ui.ZStack(width=500 * s):
+                    ui.Rectangle(style={"background_color": PAPER, "border_color": INK, "border_width": 3 * s})
+                    with ui.VStack(spacing=0):
+                        ui.Rectangle(height=10 * s, style={"background_color": RED})
+                        with ui.HStack():
+                            ui.Spacer(width=28 * s)
+                            with ui.VStack(spacing=10 * s):
+                                ui.Spacer(height=10 * s)
+                                with ui.HStack(height=26 * s):
+                                    self._label(kicker, 18, RED_TEXT)
+                                    self._label(corner, 18, MUTED, alignment=ui.Alignment.RIGHT_CENTER)
+                                if steps is not None:
+                                    total, done = steps
+                                    with ui.HStack(height=10 * s, spacing=6 * s):
+                                        for i in range(total):
+                                            ui.Rectangle(style={"background_color": RED if i < done else PAPER,
+                                                                "border_color": INK, "border_width": 2 * s})
+                                self._label(title, 30, word_wrap=True, height=80 * s,
+                                            alignment=ui.Alignment.LEFT_CENTER)
+                                self._label(hint, 20, MUTED, word_wrap=True, height=56 * s,
+                                            alignment=ui.Alignment.LEFT_TOP)
+                                if key:
+                                    with ui.HStack(height=36 * s):
+                                        with ui.ZStack(width=220 * s):
+                                            ui.Rectangle(style={"background_color": PAPER, "border_color": INK,
+                                                                "border_width": 2 * s})
+                                            self._label(key, 18, alignment=ui.Alignment.CENTER)
+                                        ui.Spacer()
+                                ui.Spacer()
+                            ui.Spacer(width=28 * s)
+                ui.Spacer()
+            ui.Spacer()
+
     def _build_result(self):
         """Result card in the scene's top-left corner once a round has finished.
 
@@ -450,7 +528,8 @@ class IsaacDashboard:
         self._resize()
         if (old.objects, old.scored) != (self._state.objects, self._state.scored):
             self._footer.rebuild()
-        if (old.game_state, old.result) != (self._state.game_state, self._state.result):
+        if (old.game_state, old.result, old.tutorial, old.ready) != (self._state.game_state, self._state.result,
+                                                                      self._state.tutorial, self._state.ready):
             self._middle.rebuild()
         if old.urgent != self._state.urgent:
             self._header.rebuild()

@@ -65,7 +65,7 @@ MY_WATCHDOG_SEC = 0.5
 MY_TELEM_HZ = 15.0
 
 # ---- 位置跟隨 ----
-MY_MAX_SPEED = 0.30           # 目標點最快移動速度 (m/s)：手一次揮很大，手臂也只用這個速度跟過去
+MY_MAX_SPEED = 0.40           # 目標點最快移動速度 (m/s)：手一次揮很大，手臂也只用這個速度跟過去
 MY_FOLLOW_TAU = 0.06          # 目標點追手的時間常數 (s)：再加一層平滑，手抖不會直接傳到手臂
 MY_MAX_LEAD = 0.12            # 末端離目標超過這麼遠才把目標拉回（保險）
 MY_STALL_LEAD = 0.03          # 末端落後目標超過這麼多 = 跟不上 -> 該方向停止推進、回報「到達邊界」
@@ -505,6 +505,8 @@ my = {
     "drop": None,                  # 放進籃子輔助：(物體索引, 已經導了幾秒) 或 None
     "cmd": {"clutch": False, "clutch_id": 0, "hand": [0.0, 0.0, 0.0], "vel": None, "grip": None,
             "cam_orbit": 0.0, "cam_zoom": 0.0, "paused": False},
+    "tutorial": None,              # 手勢端的新手教學目前這一步（isaac_dashboard 顯示）
+    "stage": None,                 # 手勢端的遊戲流程（calib / tutorial / ready / play / result）
     "cmd_t": -1e9, "step_wall": 0.0, "scene_t": 0.0, "cmd_count": 0, "peer": None, "sid": None, "last_event_id": None,
     "homing": False, "enabled": True, "telem_t": 0.0, "space_presses": 0,
     # 夾爪：手勢給的 (t2, t3)，以及目前送出去的關節目標（度，經過速度限制）
@@ -1176,6 +1178,9 @@ def _my_poll_udp():
         c["cam_zoom"] = float(msg.get("cam_zoom", 0.0) or 0.0)
         if isinstance(msg.get("params"), dict):
             _my_apply_params(msg["params"])
+        tut = msg.get("tutorial")
+        my["tutorial"] = tut if isinstance(tut, dict) else None     # 新手教學這一步（螢幕 1 的教學卡）
+        my["stage"] = msg.get("stage") if isinstance(msg.get("stage"), str) else None   # ready = 螢幕 1 顯示「準備好了！」
         if my["enabled"]:
             grip = msg.get("grip")
             if isinstance(grip, dict):

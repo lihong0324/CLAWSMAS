@@ -192,7 +192,7 @@ class IsaacLink:
         self._event, self._event_t = event, time.monotonic()
         print(f"[指令] {event}")
 
-    def send(self, out, paused, params=None):
+    def send(self, out, paused, params=None, tutorial=None, stage=None):
         now = time.monotonic()
         event = self._event if now - self._event_t < proto.EVENT_REPEAT_SEC else None
         self.seq += 1
@@ -200,7 +200,8 @@ class IsaacLink:
         msg = proto.make_cmd(self.seq, self.sid, clutch, out.clutch_id, out.hand if clutch else np.zeros(3),
                              None if paused else out.grip, 0.0 if paused else out.cam_orbit, 0.0 if paused else out.cam_zoom,
                              paused, event, self._event_id, params=params, grasp=None if paused else out.grasp,
-                             vel=out.arm_vel if clutch and out.arm_rate else None)
+                             vel=out.arm_vel if clutch and out.arm_rate else None, tutorial=tutorial,
+                             stage=stage)
         try:
             self.sock.sendto(proto.encode(msg), self.addr)
         except OSError:
@@ -504,7 +505,7 @@ def main():
 
             if new_frame or now - last_send_t >= SEND_PERIOD:
                 link.send(out, paused or calib is not None or stage in ("calib", "ready", "result"),
-                          tuning.isaac_params())
+                          tuning.isaac_params(), tutorial.view(), stage)
                 last_send_t = now
             link.poll()
 
@@ -537,7 +538,11 @@ def main():
                 left_cam = (out.cam_orbit, out.cam_zoom, mapper.left.present and mapper.left.mode == LEFT_CAMERA)
                 if calib is None and tutorial.update(out.clutch, link.telem if link.connected else None, now,
                                                      out.too_far, left_cam):
-                    end_tutorial("完成")
+                    link.fire(proto.EVENT_HOME)     # 「教學完成！」顯示的這幾秒手臂先回原位
+                    mapper.home()
+                    print("[教學] 完成")
+            if stage == "tutorial" and not tutorial.active and tutorial.view() is None:
+                end_tutorial("完成")                # 「教學完成！」顯示完才換「準備好了！」，不會一下就跳過去
             if now - fps_t >= 0.5:
                 fps, fps_t, fps_n = fps_n / (now - fps_t), now, 0
 
@@ -601,6 +606,8 @@ def main():
                 break
             if key == ord(" ") and stage == "ready":
                 start_game()
+            elif key == ord(" ") and stage == "tutorial" and not tutorial.active:
+                end_tutorial("完成")                # 「教學完成！」時按空白鍵：不用等，直接到「準備好了！」
             elif key == ord(" ") and stage == "result":
                 next_player()
             elif key == ord(" "):

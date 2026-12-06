@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
 import unittest
 
@@ -59,6 +60,25 @@ class DashboardStateTests(unittest.TestCase):
                 self.assertIsNone(state.openness_percent)
                 self.assertEqual(state.gripper_text, "待測量")
                 self.assertEqual(state.active_segments, 0)
+
+    def test_tutorial_step_only_while_gesture_side_is_sending(self):
+        tut = {"index": 4, "total": 8, "title": "握拳，把物體夾起來", "hint": "物體變成橘色框 = 夾住了", "done": False}
+        my = {"tutorial": tut, "cmd_t": time.monotonic(), "cmd": {}}
+        self.assertEqual(dashboard_state({"my": my}, {}).tutorial, tut)
+        my["cmd_t"] = time.monotonic() - 5.0                          # 手勢端關掉了：不要一直掛著舊的教學
+        self.assertIsNone(dashboard_state({"my": my}, {}).tutorial)
+        my.update(cmd_t=time.monotonic(), tutorial={"title": "缺欄位"})
+        self.assertIsNone(dashboard_state({"my": my}, {}).tutorial)
+        my["tutorial"] = None
+        self.assertIsNone(dashboard_state({"my": my}, {}).tutorial)
+
+    def test_ready_card_only_while_gesture_side_waits_to_start(self):
+        my = {"stage": "ready", "cmd_t": time.monotonic(), "cmd": {}}
+        self.assertTrue(dashboard_state({"my": my}, {}).ready)
+        my["stage"] = "play"
+        self.assertFalse(dashboard_state({"my": my}, {}).ready)
+        my.update(stage="ready", cmd_t=time.monotonic() - 5.0)
+        self.assertFalse(dashboard_state({"my": my}, {}).ready)
 
     def test_pause_and_unknown_object_names_remain_truthful(self):
         state = dashboard_state({

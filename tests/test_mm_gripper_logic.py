@@ -459,6 +459,11 @@ def test_protocol_roundtrip():
     assert vel["vel"] == [0.1, 0.0, -0.05]                          # 搖桿模式：Isaac 端照速度連續移動
     assert "vel" not in proto.make_cmd(1, 1, False, 0, [0, 0, 0], None, vel=[0.1, 0, 0])   # 沒握住不送
     assert "vel" not in proto.make_cmd(1, 1, True, 0, [0, 0, 0], None)                      # 位置模式 / 舊版
+    view = {"index": 3, "total": 8, "title": "手往下，讓夾爪套住物體", "hint": "桌上的圓圈變綠色", "done": False}
+    tut = proto.decode(proto.encode(proto.make_cmd(1, 1, False, 0, [0, 0, 0], None, tutorial=view)))
+    assert tut["tutorial"] == view                                  # Isaac 螢幕 1 也顯示教學這一步
+    assert "tutorial" not in proto.make_cmd(1, 1, False, 0, [0, 0, 0], None, tutorial=None)
+    assert proto.make_cmd(1, 1, False, 0, [0, 0, 0], None, stage="ready")["stage"] == "ready"   # 螢幕 1 的「準備好了！」
 
 
 
@@ -1120,9 +1125,9 @@ def test_rate_mode_deadzone_ignores_small_motion():
 
 
 def test_rate_mode_depth_has_wider_buffer():
-    """前後留比較大的緩衝：手前後晃 6 cm 手臂不動，推 16 cm 才是最快"""
+    """前後另外有緩衝：手前後晃 4 cm 以內手臂不動，推 16 cm 才是最快（左右上下 10 cm 就最快）"""
     m = gl.GestureMapper()
-    for dz in (0.03, -0.06):
+    for dz in (0.03, -0.035):
         assert np.allclose(m.rate_offset(np.array([0.0, 0.0, dz])), 0)
     assert m.rate_offset(np.array([0.0, 0.0, -0.10]))[2] > 0                 # 手靠近鏡頭 = 往前
     assert m.rate_offset(np.array([0.0, 0.0, -0.16]))[2] == pytest.approx(1.0)

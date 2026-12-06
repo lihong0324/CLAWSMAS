@@ -479,8 +479,8 @@ class MapperConfig:
     kp_conf_min: float = 0.35       # YOLO：該指關鍵點信心值低於這個 -> 這一爪維持上一個值
     grip_edge: float = 0.08         # 彎曲度兩端的死區：手張開一定是 0、握緊一定是 1（不會殘留一點點彎）
     # 手指彎曲 -> 夾爪的曲線（次方）：> 1 時手指只彎一點夾爪幾乎不動，握到底照樣是 1。
-    # 1.6：手指彎 30% -> 夾爪 15%、50% -> 33%、70% -> 57%（實測 1 = 線性時 0~30% 太敏感）。simple 模式不套
-    grip_expo: float = 1.6
+    # 2.0：手指彎 30% -> 夾爪 9%、50% -> 25%、70% -> 49%（實測 1 = 線性時 0~30% 太敏感；預設照現場調好的值）。simple 模式不套
+    grip_expo: float = 2.0
     # 夾爪模式：fingers = 每根手指分別控制一爪（兩段關節）；simple = 只分「握拳 = 夾、張開 = 放」，三爪一起
     # （給小朋友玩：手指半彎、不小心動到都不會讓夾爪半開半合）。simple 用食指 + 中指的彎曲度判斷，
     # 中間留一段緩衝：>= simple_close 才夾、<= simple_open 才放
@@ -490,12 +490,12 @@ class MapperConfig:
     clutch_mode: str = "left_fist"
     # 手臂控制方式：rate = 搖桿（手離起點越遠移得越快，回到起點附近就停）；position = 位置對應（手移多少就跟多少）
     arm_mode: str = "rate"
-    # 搖桿的靈敏度：錄影重播比較過（手勢端 + Isaac 端平滑），0.22 / 0.10 / 2.5 cm / 1.5 太靈敏、手臂一直走走停停
+    # 搖桿的靈敏度（預設照現場在專業模式調好的值）。速度 0.22 + expo 1.5 + 平滑 0.10 太靈敏、手臂一直走走停停
     rate_speed: float = 0.18        # 搖桿推到底時手臂的速度 (m/s)；Isaac 端 MY_MAX_SPEED 是上限
-    rate_full_m: float = 0.12       # 手離起點這麼遠 = 推到底 (m)
-    rate_deadzone_m: float = 0.035  # 左右上下的死區 (m)：手離起點這麼近，手臂不動（專業模式「左右上下緩衝」）
-    # 前後的死區 / 推到底的距離（手掌大小推的深度比較抖，留大一點的緩衝：手稍微前後晃手臂不動）
-    rate_deadzone_depth_m: float = 0.08
+    rate_full_m: float = 0.10       # 手離起點這麼遠 = 推到底 (m)
+    rate_deadzone_m: float = 0.025  # 左右上下的死區 (m)：手離起點這麼近，手臂不動（專業模式「左右上下緩衝」）
+    # 前後的死區 / 推到底的距離（專業模式「前後緩衝」）
+    rate_deadzone_depth_m: float = 0.04
     rate_full_depth_m: float = 0.16
     rate_expo: float = 1.8          # > 1：剛推出死區時很慢，方便微調
     simple_close: float = 0.55
@@ -513,7 +513,7 @@ class MapperConfig:
     home_right: tuple = (0.70, 0.50)
     home_left: tuple = (0.30, 0.50)
     home_radius: float = 0.16       # 圓圈半徑（畫面高的比例）
-    home_dwell_sec: float = 0.25    # 手掌要在圓圈裡停這麼久才算回到預設位置（只是路過不算）
+    home_dwell_sec: float = 0.20    # 手掌要在圓圈裡停這麼久才算回到預設位置（只是路過不算）
     # 延續追蹤的範圍（畫面寬的比例）：下一幀離上一幀位置超過這麼遠的手不是同一隻。畫面裡有第三隻手、
     # 或正在控制的手不見時，別的手不能頂替它繼續控制手臂
     track_gate: float = 0.18

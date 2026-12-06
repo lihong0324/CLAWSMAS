@@ -143,7 +143,7 @@ class Tutorial:
             return {"index": self.step + 1, "total": len(STEPS), "title": title, "hint": hint, "done": False}
         if self.done_t is not None:
             return {"index": len(STEPS), "total": len(STEPS), "title": "教學完成！",
-                    "hint": "按空白鍵開始遊戲", "done": True}
+                    "hint": "做得很好！手臂回到原位，馬上就可以開始遊戲", "done": True}
         return None
 
 

@@ -22,6 +22,7 @@
 #  16. 手臂寫 Miis Lab：左右置中、每一筆留下筆跡、不碰到禮物；寫完筆跡慢慢消失，寫到一半換成跳舞也慢慢消失
 #  17. 輕輕握拳（手指只彎 30%，手形判斷成握拳）：照樣夾得住、搬得走，夾爪合到碰到物體，手臂不會被推走
 #  18. 「準備好了」（教學結束）：手臂回到初始關節角度、視角回到初始視角
+#  19. 新手教學的這一步、「準備好了」傳到 Isaac（螢幕 1 的提示卡）
 # 結果印在最後的 [RESULT]，全部通過時結束碼 = 0。
 # 不是 pytest 收集的測試（需要 Isaac Sim 的 python.sh），pytest 只跑 tests/test_*.py。
 # ============================================================
@@ -79,7 +80,7 @@ def check(name, ok, detail=""):
     print(f"[CHECK] {'PASS' if ok else 'FAIL'} {name} {detail}")
 
 
-def send(clutch=True, event=None, vel=None):
+def send(clutch=True, event=None, vel=None, tutorial=None, stage=None):
     seq[0] += 1
     msg = {"type": "cmd", "seq": seq[0], "t": time.time(), "sid": 11, "clutch": clutch, "clutch_id": 1,
            "hand": [float(v) for v in hand],
@@ -88,6 +89,10 @@ def send(clutch=True, event=None, vel=None):
            "cam_orbit": 0.0, "cam_zoom": 0.0, "paused": False, "event": event, "event_id": seq[0] if event else 0}
     if vel is not None:
         msg["vel"] = [float(v) for v in vel]
+    if tutorial is not None:
+        msg["tutorial"] = tutorial
+    if stage is not None:
+        msg["stage"] = stage
     sock.sendto(json.dumps(msg).encode(), ("127.0.0.1", PORT))
 
 
@@ -181,7 +186,10 @@ for i, o in enumerate(objs):
     for _ in range(150):
         step()
     move_to((d[0], d[1], 0.352))
-    step(20)
+    for _ in range(120):                                   # 物體在籃子裡停穩才算分（圓柱會滾一下）
+        step()
+        if my["game"]["score"] > score0:
+            break
     check(f"basket_{o['name']}", held and my["game"]["score"] > score0, f"夾住 {held} 分數 {score0}->{my['game']['score']}")
     if i == 0:
         check("outline_ready_then_held", o_ready == "ready" and o_held == "held", f"對準 {o_ready} / 夾住 {o_held}")
@@ -558,6 +566,21 @@ cam_ok = abs(cam["azim"] - g["MY_ORBIT_AZIM_DEG"]) < 1e-6 and abs(cam["dist"] - 
 check("ready_resets_arm_and_view", np.degrees(q_off) > 10 and q_err < 2.0 and cam_ok
       and np.linalg.norm(tcp() - my["home_tcp"]) < 0.01,
       f"回原位前關節差 {np.degrees(q_off):.0f}° 之後 {q_err:.2f}° 末端離原位 {np.linalg.norm(tcp() - my['home_tcp']) * 100:.1f} cm 視角 {cam_ok}")
+
+# 19. 新手教學：手勢端送來的這一步存起來給螢幕 1 的教學卡；不在教學（沒帶）就清掉
+tut = {"index": 2, "total": 8, "title": "移動手臂，讓夾爪到物體正上方", "hint": "手往左右、上下、前後移動試試看", "done": False}
+shown = ready = None
+for _ in range(10):                                        # 只送帶教學的封包（step() 會送沒帶的）
+    send(clutch=False, tutorial=tut, stage="tutorial")
+    app.update()
+    shown = my["tutorial"]
+for _ in range(10):
+    send(clutch=False, stage="ready")
+    app.update()
+    ready = my["stage"]
+step(3, clutch=False)
+check("tutorial_reaches_isaac", shown == tut and ready == "ready" and my["tutorial"] is None and my["stage"] is None,
+      f"收到 {shown}、{ready} 之後 {my['tutorial']}、{my['stage']}")
 
 # 5. NaN
 check("no_nan", my.get("nan_count", 0) == 0, f"NaN {my.get('nan_count', 0)} 次")
