@@ -284,7 +284,7 @@ class IsaacDashboard:
                     ui.Spacer()
                     ui.Rectangle(height=20 * s, style={"background_color": RED})
                     ui.Spacer()
-                self._label("夾爪手勢", 28)
+                self._label("CLAWSMAS", 28)
             self._rule()
             with ui.HStack(width=264 * s, spacing=12 * s):
                 ui.Spacer(width=20 * s)

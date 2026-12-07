@@ -1,4 +1,4 @@
-# mm_gripper — 手勢遙控 FR3 + 三指夾爪（位置對應 + 深度 + 手指控制夾爪）
+# CLAWSMAS（mm_gripper）— 手勢遙控 FR3 + 三指夾爪（位置對應 + 深度 + 手指控制夾爪）
 
 [mm_class](../mm_class/README.md) 的進化版：用手機（DroidCam）拍雙手，在 Isaac Sim 的 `mm_demo.usd` 裡
 **手怎麼移、手臂就怎麼移（前後左右上下，含深度）**，**手指怎麼彎、三指夾爪就怎麼彎**，
@@ -355,7 +355,7 @@ python python/mm_gripper/gesture_controller.py --source mouse --ui dashboard --m
 
 ### 聖誕場景
 
-夾爪版預設使用「聖誕禮物工坊」：松綠工作桌、奶油白收集籃、紅／金／綠三種可夾物件，
+CLAWSMAS 預設使用「聖誕禮物工坊」：松綠工作桌、奶油白收集籃、紅／金／綠三種可夾物件，
 搭配禮物緞帶、背景聖誕樹、星星、暖色燈串與雪地。原有遊戲規則、物件尺寸、質量、摩擦與碰撞設定不變。
 地面是復古小鎮的木地板（程式畫的貼圖，木板縫和地上有積雪，`mm_gripper_floor_v2.png`，一張 4 m 重複鋪滿）。
 外圍是一圈聖誕小鎮（`christmas_scene.py` 的 `village()`）：環形鐵軌上的小火車（約 55 秒繞一圈，

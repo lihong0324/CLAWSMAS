@@ -1,5 +1,5 @@
 # ============================================================
-# mm_gripper 手勢遙控（夾爪版）—— 相機 / 手勢端主程式（conda 環境 mm_game，不是貼進 Isaac Sim）
+# mm_gripper CLAWSMAS 手勢遙控夾爪遊戲—— 相機 / 手勢端主程式（conda 環境 mm_game，不是貼進 Isaac Sim）
 #
 #   DroidCam 畫面 -> MediaPipe 或 YOLO26 手部 21 點 -> 右手 = 手臂位置 + 夾爪、左手 = 離合 + 視角
 #   -> UDP 指令 -> Isaac Sim（mm_gripper_isaac_control.py）  <- UDP 遙測（末端、夾爪、物體、分數）
@@ -37,7 +37,7 @@ from gesture_logic import (CALIB_PATH, LEFT_CAMERA, LEFT_CLUTCH, Calibration, Ca
 from tuning import MODE_PRO, PAGES, Tuning, dance_view
 from tutorial import Tutorial
 
-WINDOW = "MM Gesture Control"      # 視窗標題會加上實際用的後端，例如「MM Gesture Control - MediaPipe」
+WINDOW = "CLAWSMAS"      # 視窗標題會加上實際用的後端，例如「CLAWSMAS - MediaPipe」
 SEND_PERIOD = 1.0 / proto.CMD_RATE_HZ
 # 相機超過這麼久沒新畫面才放開離合。DroidCam 走 Wi-Fi 會時好時壞地卡幾百毫秒（camera_check.py：手機 Wi-Fi
 # 省電時 ping 常跳到 100~300 ms）；卡住期間手臂本來就停在原地、心跳照送，所以不用太早放開（原本 0.6 秒，

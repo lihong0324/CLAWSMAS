@@ -1,6 +1,6 @@
 # mm-gesture-control
 
-MM 課的手勢遙控遊戲：用相機拍雙手，透過 UDP 控制 Isaac Sim 裡的 FR3 七軸手臂 + 三指夾爪。
+MM 課的手勢遙控遊戲 **CLAWSMAS**：用相機拍雙手，透過 UDP 控制 Isaac Sim 裡的 FR3 七軸手臂 + 三指夾爪。
 
 原本放在 [Three_jaw_clamp](https://github.com/lihong0324/Three_jaw_clamp) 的 `python/mm_class`、`python/mm_yolo`，
 獨立成這個專案（`mm_yolo` 在這裡改名為 `mm_gripper`：預設用 MediaPipe，YOLO 只是可選的後端）。
@@ -15,7 +15,7 @@ MM 課的手勢遙控遊戲：用相機拍雙手，透過 UDP 控制 Isaac Sim �
 │   ├── isaac_cjk_font.py           # python.sh 啟動時讓 omni.ui 面板顯示中文
 │   ├── isaac_realtime.py           # 啟動腳本的主迴圈：算圖太慢時多補幾步物理，模擬跟上真實時間
 │   ├── mm_class/                   # 手勢遙控遊戲：右手搖桿、左手油門控制手臂，吃金幣小遊戲（見其 README）
-│   └── mm_gripper/                 # 手勢遙控夾爪版：手的位置（含深度）-> 手臂、手指彎曲 -> 三指夾爪，
+│   └── mm_gripper/                 # CLAWSMAS 手勢遙控夾爪遊戲：手的位置（含深度）-> 手臂、手指彎曲 -> 三指夾爪，
 │                                   # MediaPipe / YOLO26 / fusion 後端（見其 README）
 └── tests/                          # 離線測試（不需要相機 / 模型 / Isaac Sim）
     └── isaac/                      # Isaac Sim headless 回歸測試（run_isaac_regression.sh，約 4 分鐘）
@@ -75,7 +75,7 @@ python -m pytest tests -q                          # 全部通過 = 環境正常
 ./python/mm_class/run_mm_game.sh <手機 IP 或 /dev/videoN 或 mouse>
 ```
 
-### 手勢遙控夾爪版 (mm_gripper)
+### CLAWSMAS：手勢遙控夾爪遊戲 (mm_gripper)
 
 右手在空間中怎麼移，手臂就怎麼移（左右 / 上下 / 前後，前後用手掌在畫面上的大小推算深度）；
 大拇指 / 食指 / 中指彎曲 = 三指夾爪的 C / A / B 爪跟著彎（三指固定 120° 對稱）；

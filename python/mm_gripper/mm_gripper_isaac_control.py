@@ -1,5 +1,5 @@
 # ============================================================
-# mm_gripper 手勢遙控（夾爪版）—— Isaac Sim 端（貼進 Script Editor，或由 launch_mm_gripper.py 執行）
+# mm_gripper CLAWSMAS 手勢遙控夾爪遊戲—— Isaac Sim 端（貼進 Script Editor，或由 launch_mm_gripper.py 執行）
 #
 # 接收 gesture_controller.py 的 UDP 指令：
 #   手臂：右手相對「離合握住那一刻」的位移 hand = (右, 上, 前) -> 末端目標點跟著移動（位置對應）
@@ -1650,7 +1650,7 @@ _MY_STYLE = {
     "Button.Label": {"color": MY_UI["ivory"], "font_size": 14},
 }
 
-my_window = ui.Window("MM 手勢遙控 · 夾爪版", width=480, height=330)
+my_window = ui.Window("CLAWSMAS · 控制面板", width=480, height=330)
 my_window.frame.set_style(_MY_STYLE)
 with my_window.frame:
     with ui.VStack(spacing=4, height=0):
@@ -1703,4 +1703,4 @@ def _my_update_ui(tcp, now):
 
 
 _my_physics_sub = omni.physx.get_physx_interface().subscribe_physics_step_events(_my_step)
-print("[MY] 手勢遙控（夾爪版）已啟動。接著在另一個終端機執行 gesture_controller.py")
+print("[MY] CLAWSMAS 已啟動。接著在另一個終端機執行 gesture_controller.py")

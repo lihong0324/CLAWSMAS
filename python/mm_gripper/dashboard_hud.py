@@ -173,7 +173,7 @@ class DashboardHud(Hud):
 
     def _header(self, img, info, stale):
         cv2.rectangle(img, (32, 34), (51, 53), RED, -1)
-        self.text.put(img, "夾爪手勢", (68, 44), 28, anchor="lm", weight="regular")
+        self.text.put(img, "CLAWSMAS", (68, 44), 28, anchor="lm", weight="regular")
         cv2.line(img, (240, 0), (240, self.HEADER), INK, 2)
         cv2.rectangle(img, (272, 26), (357, 62), INK, -1)
         self.text.put(img, "螢幕 2", (314, 44), 20, PAPER, "cm", "regular")
