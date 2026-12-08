@@ -201,14 +201,17 @@ MY_DANCE = True
 MY_DANCE_STYLE = 2.0          # 一局結束時表演什麼：0 = 跳舞、1 = 寫字、2 = 輪流：先跳舞再寫字（專業模式「結束時表演」可以改）
 MY_DANCE_CENTER = np.array([0.50, 0.08, _TABLE_Z + 0.30])
 MY_DANCE_RAMP_SEC = 2.5       # 從停住的地方接到舞步的時間：前一半先往上抬，再水平移過去（壓低在禮物旁邊時不會掃到）
-# 寫字（arm_writing.py）：在桌子上方、面向鏡頭的垂直平面上寫 MY_WRITE_TEXT，夾爪走過的地方留下發光的筆跡，
+# 寫字（arm_writing.py）：在桌子上方、面向鏡頭的垂直平面上寫 MY_WRITE_TEXTS 的其中一個，夾爪走過的地方留下發光的筆跡，
 # 寫完停 MY_TRAIL_HOLD_SEC 秒後筆跡慢慢變細變暗消失（MY_TRAIL_FADE_SEC）；寫到一半換成跳舞 / 停止 / 開始下一局也一樣慢慢消失。
-# 字左右置中在鏡頭預設視角的正中間（桌子中線 y = 0）；最左邊的 M 在籃子上方，基線比疊滿的籃子高，碰不到禮物
-MY_WRITE_TEXT = "Miis Lab"
+# 字左右置中在鏡頭預設視角的正中間（桌子中線 y = 0）；最左邊的字在籃子上方，基線比疊滿的籃子高，碰不到禮物
+# (文字, 字形, 大寫字高 m)：
+#   Miis Lab  草寫，總寬 4.38 倍 ≈ 50 cm，最高的 L / b 頂到 z ≈ 0.49（工作範圍上限 0.50）
+#   CLAWSMAS  標題大寫字，總寬 5.86 倍 ≈ 55 cm（字比較多，字高小一點），頂到 z ≈ 0.465
+MY_WRITE_TEXTS = (("Miis Lab", "script", 0.115), ("CLAWSMAS", "title", 0.095))
+MY_WRITE_WHICH = 1.0          # 寫哪一個（MY_WRITE_TEXTS 的第幾個；專業模式「寫什麼字」可以改）
 MY_WRITE_PLANE_X = 0.52       # 寫字的平面（x 越大越靠近鏡頭）
 MY_WRITE_CENTER_Y = 0.0       # 整串字左右置中的位置 (y)：預設視角畫面正中間
 MY_WRITE_BASELINE = _TABLE_Z + 0.25
-MY_WRITE_EM = 0.115           # 大寫字高 (m)：Miis Lab 總寬 4.34 倍 ≈ 50 cm，最高的 L / b 頂到 z ≈ 0.49（工作範圍上限 0.50）
 MY_WRITE_SPEED = 0.15         # 下筆最快 (m/s)
 MY_WRITE_REST = np.array([0.30, 0.42, _TABLE_Z + 0.35])   # 寫完停在字的右後上方（實測這裡完全不擋字）
 MY_WRITE_PAUSE_SEC = 6.0      # 寫完停多久再重寫一次（一局結束還沒換人時）；要比筆跡停留 + 消失的時間長
@@ -259,6 +262,7 @@ MY_TUNABLE = {
     "assist_close": ("MY_ASSIST_CLOSE", 0.15, 0.95),
     "max_speed": ("MY_MAX_SPEED", 0.05, 0.80),
     "dance_style": ("MY_DANCE_STYLE", 0.0, 2.0),
+    "write_text": ("MY_WRITE_WHICH", 0.0, float(len(MY_WRITE_TEXTS) - 1)),
     "cam_speed": ("MY_ORBIT_SPEED_DEG", 10.0, 150.0),
 }
 MY_PARAM_DEFAULTS = {_k: float(globals()[_v[0]]) for _k, _v in MY_TUNABLE.items()}
@@ -653,11 +657,13 @@ def _my_update_trail(pad=False):
 
 _my_trail, _my_trail_shader = _my_build_trail()
 _my_trail_look(1.0)
-_my_write_far = [q for _, pts in arm_writing.layout(MY_WRITE_TEXT, MY_WRITE_PLANE_X, MY_WRITE_CENTER_Y, MY_WRITE_BASELINE,
-                                                     MY_WRITE_EM) for q in pts
-                 if np.linalg.norm(_my_clamp_workspace(q) - q) > 1e-4]
-if _my_write_far:
-    print(f"[MY] ⚠️ 寫字的範圍有 {len(_my_write_far)} 個點超出手臂可達範圍（字會變形），請調 MY_WRITE_* ：{np.round(_my_write_far[0], 3)}")
+for _text, _font, _em in MY_WRITE_TEXTS:
+    _my_write_far = [q for _, pts in arm_writing.layout(_text, MY_WRITE_PLANE_X, MY_WRITE_CENTER_Y, MY_WRITE_BASELINE,
+                                                         _em, _font) for q in pts
+                     if np.linalg.norm(_my_clamp_workspace(q) - q) > 1e-4]
+    if _my_write_far:
+        print(f"[MY] ⚠️ 寫 {_text} 的範圍有 {len(_my_write_far)} 個點超出手臂可達範圍（字會變形），"
+              f"請調 MY_WRITE_* ：{np.round(_my_write_far[0], 3)}")
 _my_ring_ready = None
 
 
@@ -1391,7 +1397,7 @@ def _my_recover_from_nan():
 
 def _my_round_style(d):
     """一局結束後表演哪一種：MY_DANCE_STYLE 0 = 跳舞、1 = 寫字、2 = 輪流。
-    輪流：同一段結果畫面裡先跳一輪舞，再寫一次 Miis Lab（寫完、筆跡消失、停一下），再跳…"""
+    輪流：同一段結果畫面裡先跳一輪舞，再寫一次字（寫完、筆跡消失、停一下），再跳…"""
     k = int(round(MY_DANCE_STYLE))
     if k != 2:
         return "write" if k == 1 else "dance"
@@ -1404,9 +1410,15 @@ def _my_round_style(d):
     return d["style"]
 
 
+def _my_write_text():
+    """(文字, 字形, 大寫字高)：目前選的那一個（專業模式「寫什麼字」）"""
+    return MY_WRITE_TEXTS[int(np.clip(round(MY_WRITE_WHICH), 0, len(MY_WRITE_TEXTS) - 1))]
+
+
 def _my_write_plan(start):
-    return arm_writing.WritingPlan(MY_WRITE_TEXT, start, MY_WRITE_PLANE_X, MY_WRITE_CENTER_Y, MY_WRITE_BASELINE,
-                                   MY_WRITE_EM, MY_WRITE_SPEED, rest=MY_WRITE_REST)
+    text, font, em = _my_write_text()
+    return arm_writing.WritingPlan(text, start, MY_WRITE_PLANE_X, MY_WRITE_CENTER_Y, MY_WRITE_BASELINE,
+                                   em, MY_WRITE_SPEED, rest=MY_WRITE_REST, font=font)
 
 
 def _my_dance_telem():
@@ -1417,7 +1429,7 @@ def _my_dance_telem():
     if d["style"] == "write" and d.get("plan") is not None:
         plan, t = d["plan"], d["t"] - d["plan_t0"]
         _, pen, letter, _, done = plan.pose(t)
-        out.update(text=MY_WRITE_TEXT, letter=letter, done=done, progress=round(min(t / plan.total, 1.0), 3))
+        out.update(text=plan.text, letter=letter, done=done, progress=round(min(t / plan.total, 1.0), 3))
     return out
 
 
@@ -1446,7 +1458,7 @@ def _my_dance_step(dt):
             _my_trail_fade_start()                  # 寫字換成跳舞：筆跡慢慢消失
         rot0 = my["target_rot"].copy() if d is None else d["rot0"]
         d = my["dance"] = {"t": 0.0, "start": my["target_pos"].copy(), "rot0": rot0, "style": style, "plan": None}
-        what = "跳舞" if style == "dance" else f"寫 {MY_WRITE_TEXT}"
+        what = "跳舞" if style == "dance" else f"寫 {_my_write_text()[0]}"
         print(f"[MY] 試跳：手臂{what}（停止後回原位）" if my["dance_test"] else f"[MY] 一局結束：手臂{what}（下一位開始時回原位）")
     d["t"] += dt
     if style == "write":

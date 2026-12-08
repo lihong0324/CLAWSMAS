@@ -407,6 +407,44 @@ def test_writing_splits_sharp_corners_but_not_curves():
     assert len(aw._split_corners(big_l)) == 1                            # L 兩個圈都是平滑的，一筆到底
 
 
+def test_title_font_clawsmas_centered_upright_and_separate_letters():
+    strokes = aw.layout("CLAWSMAS", 0.52, 0.0, 0.37, 0.095, font="title")
+    assert sorted({i for i, _ in strokes}) == list(range(8))
+    assert [i for i, _ in strokes].count(2) == 2 and [i for i, _ in strokes].count(6) == 2      # A 有一橫
+    pts = np.vstack([p for _, p in strokes])
+    assert np.allclose(pts[:, 0], 0.52)
+    assert 0.5 * (pts[:, 1].min() + pts[:, 1].max()) == pytest.approx(0.0)
+    assert pts[:, 2].min() == pytest.approx(0.37, abs=0.002) and pts[:, 2].max() == pytest.approx(0.37 + 0.095, abs=0.002)
+    assert np.ptp(pts[:, 1]) < 0.60                                     # 跟 Miis Lab 差不多寬，鏡頭看得到
+    for _, p in strokes:
+        assert np.linalg.norm(np.diff(p, axis=0), axis=1).max() < 0.05 * 0.095
+    boxes = {}
+    for i, p in strokes:                                                # 字和字分開：左右不重疊
+        lo, hi = boxes.get(i, (np.inf, -np.inf))
+        boxes[i] = (min(lo, p[:, 1].min()), max(hi, p[:, 1].max()))
+    for i in range(7):
+        assert boxes[i][1] < boxes[i + 1][0]
+
+
+def test_title_font_corners():
+    def pieces(ch):
+        return [len(aw._split_corners(p)) for _, p in aw.layout(ch, 0, 0, 0, 1.0, font="title")]
+    assert pieces("C") == [1] and pieces("S") == [1]                    # 圓的字一筆滑過去
+    assert pieces("L") == [2] and pieces("A") == [2, 1]
+    assert pieces("W") == [4] and pieces("M") == [4]
+
+
+def test_writing_plan_clawsmas():
+    start, rest = np.array([0.6, 0.36, 0.16]), np.array([0.3, 0.42, 0.47])
+    plan = aw.WritingPlan("CLAWSMAS", start, 0.52, 0.0, 0.37, 0.095, speed=0.15, rest=rest, font="title")
+    ts = np.arange(0.0, plan.total + 0.5, 1 / 120)
+    poses = [plan.pose(t) for t in ts]
+    letters = [q[2] for q in poses if q[1]]
+    assert letters == sorted(letters) and set(letters) == set(range(8))
+    assert {q[3] for q in poses if q[1]} == set(range(plan.n_strokes)) and plan.n_strokes == 10
+    assert plan.total < 45.0
+
+
 def test_dance_style_param_lives_on_the_dance_page():
     t = tuning.Tuning(path=None)
     cfg = type("Cfg", (), {"arm_mode": "rate", **{p.key: 1.0 for p in tuning.PARAMS if p.where == "local"}})()
@@ -414,7 +452,7 @@ def test_dance_style_param_lives_on_the_dance_page():
     telem = {"params": {"dance_style": 2.0}, "param_defaults": {"dance_style": 2.0}}
     params = [r[0] for r in t.rows(cfg, telem)]
     dance = t.rows(cfg, telem, page="dance")
-    assert "dance_style" not in params and [r[0] for r in dance] == ["dance_style"]
+    assert "dance_style" not in params and [r[0] for r in dance] == ["dance_style", "write_text"]
     assert dance[0][2] == "輪流（先跳舞、再寫字）"
     assert t.adjust("dance_style", 1, cfg, telem=telem) == 0.0                     # 選項循環：輪流 -> 跳舞
     assert t.isaac_params()["dance_style"] == 0.0
