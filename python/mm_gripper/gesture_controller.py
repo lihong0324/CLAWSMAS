@@ -22,6 +22,7 @@
 import argparse
 import random
 import socket
+import sys
 import time
 
 import cv2
@@ -31,7 +32,7 @@ import hand_geometry as hg
 import mm_protocol as proto
 from camera_source import DEFAULT_SOURCE, VideoRecorder
 from sound_fx import GameCues, Sound
-from display_layout import parse_geometry
+from display_layout import fit_aspect, parse_geometry
 from gesture_logic import (CALIB_PATH, LEFT_CAMERA, LEFT_CLUTCH, Calibration, CalibrationSession, ControlOutput,
                            GestureMapper, MapperConfig)
 from tuning import MODE_PRO, PAGES, Tuning, dance_view
@@ -227,7 +228,19 @@ class IsaacLink:
         return time.monotonic() - self.telem_t < ISAAC_TIMEOUT_SEC
 
 
+def _windows_dpi_aware():
+    """Windows 螢幕縮放（例如 150%）時，讓 OpenCV 視窗用實際像素，跟 Isaac / display_layout 的座標一致"""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except (AttributeError, OSError):
+        ctypes.windll.user32.SetProcessDPIAware()
+
+
 def main():
+    _windows_dpi_aware()
     args = parse_args()
     tuning = Tuning()
     if args.mode is not None:
@@ -237,7 +250,7 @@ def main():
     calibration = Calibration.load()
     print(f"[校正] {'使用 ' + CALIB_PATH if calibration.source != 'default' else '使用預設範圍（按 K 校正自己的手）'}")
 
-    cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
+    cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)   # 拉視窗 / 全螢幕都不變形
     cv2.resizeWindow(WINDOW, args.width, args.height)
     fullscreen = args.fullscreen
     display_configured = False
@@ -582,8 +595,9 @@ def main():
                     shown_shape = shown.shape               # （640x480 是 4:3，不要被拉成 16:9）
                     if not fullscreen:
                         if args.window_geometry is not None:
-                            g = args.window_geometry
+                            g = fit_aspect(args.window_geometry, shown.shape[1], shown.shape[0])
                             cv2.resizeWindow(WINDOW, g.width, g.height)
+                            cv2.moveWindow(WINDOW, g.x, g.y)
                         else:
                             cv2.resizeWindow(WINDOW, int(args.height * shown.shape[1] / shown.shape[0]), args.height)
                 cv2.imshow(WINDOW, shown)
@@ -591,7 +605,7 @@ def main():
                     # 先建立原生視窗並移到目標螢幕，再全螢幕，避免被放到主螢幕。
                     cv2.waitKey(1)
                     if args.window_geometry is not None:
-                        g = args.window_geometry
+                        g = fit_aspect(args.window_geometry, shown.shape[1], shown.shape[0])   # 保持畫面比例
                         cv2.resizeWindow(WINDOW, g.width, g.height)
                         cv2.moveWindow(WINDOW, g.x, g.y)
                         cv2.waitKey(1)

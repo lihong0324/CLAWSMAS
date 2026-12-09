@@ -21,6 +21,7 @@ TC_EXT_GLOB = "~/.local/share/ov/data/exts/v2/omni.kit.language.traditional_chin
 SYSTEM_FONT_PATHS = (
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "C:/Windows/Fonts/msjh.ttc",                     # Windows：微軟正黑體
 )
 PROJECT_REGIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "isaac_cjk_chars.txt")
 

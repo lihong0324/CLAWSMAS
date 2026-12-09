@@ -13,6 +13,7 @@
 # ============================================================
 
 import re
+import sys
 import threading
 import time
 import urllib.request
@@ -65,7 +66,9 @@ class CameraSource:
 
     def _open(self):
         if isinstance(self.source, int) or str(self.source).startswith("/dev/video"):
-            cap = cv2.VideoCapture(self.source, cv2.CAP_V4L2)
+            # Windows 沒有 V4L2：裝置編號改走 DirectShow
+            backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_V4L2
+            cap = cv2.VideoCapture(self.source, backend)
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)

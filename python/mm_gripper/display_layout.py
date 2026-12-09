@@ -4,6 +4,7 @@ import argparse
 from dataclasses import dataclass
 import re
 import subprocess
+import sys
 
 
 _MANUAL_HELP = (
@@ -43,6 +44,13 @@ def parse_geometry(value: str) -> WindowGeometry:
     return WindowGeometry(*(int(part) for part in match.groups()))
 
 
+def fit_aspect(region: WindowGeometry, width: int, height: int) -> WindowGeometry:
+    """Largest width:height window inside region, centered, so the picture is never stretched."""
+    scale = min(region.width / width, region.height / height)
+    w, h = max(1, round(width * scale)), max(1, round(height * scale))
+    return WindowGeometry(w, h, region.x + (region.width - w) // 2, region.y + (region.height - h) // 2)
+
+
 def parse_xrandr_monitors(text: str) -> list[Monitor]:
     """Parse xrandr logical monitors, retaining their reported order and origins."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -65,8 +73,44 @@ def parse_xrandr_monitors(text: str) -> list[Monitor]:
     return monitors
 
 
+def discover_windows_monitors() -> list[Monitor]:
+    """Windows: enumerate monitors with the Win32 API, in physical pixels (DPI-aware)."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)   # per-monitor DPI aware: real pixel coordinates
+    except (AttributeError, OSError):
+        user32.SetProcessDPIAware()
+
+    class MONITORINFOEXW(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD), ("szDevice", wintypes.WCHAR * 32)]
+
+    monitors = []
+    proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
+                                   ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+    def callback(hmonitor, _hdc, _rect, _data):
+        info = MONITORINFOEXW()
+        info.cbSize = ctypes.sizeof(MONITORINFOEXW)
+        if user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
+            r = info.rcMonitor
+            name = info.szDevice.replace("\\\\.\\", "")          # \\.\DISPLAY1 -> DISPLAY1
+            monitors.append(Monitor(name, WindowGeometry(r.right - r.left, r.bottom - r.top, r.left, r.top),
+                                    bool(info.dwFlags & 1)))      # MONITORINFOF_PRIMARY
+        return True
+
+    if not user32.EnumDisplayMonitors(None, None, proc_type(callback), 0):
+        raise ValueError(f"Cannot discover monitors: EnumDisplayMonitors failed. {_MANUAL_HELP}")
+    return monitors
+
+
 def discover_monitors() -> list[Monitor]:
     """Read X11's active monitor layout; never silently guess when discovery fails."""
+    if sys.platform == "win32":
+        return discover_windows_monitors()
     try:
         result = subprocess.run(["xrandr", "--listmonitors"], capture_output=True,
                                 text=True, timeout=3, check=False)
