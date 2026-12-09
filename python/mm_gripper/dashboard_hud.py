@@ -329,7 +329,7 @@ class DashboardHud(Hud):
             self._dance_moves(img, view, x, right, y)
         else:
             for i, (title, hint) in enumerate((("跳舞", "搖擺拍手 → 畫 8 字，16 秒一輪"),
-                                               ("寫 Miis Lab", "在空中寫草寫字，寫完筆跡慢慢消失"))):
+                                               ("寫字", "在空中寫 Miis Lab 或 CLAWSMAS（上面「寫什麼字」切換），寫完筆跡慢慢消失"))):
                 top = y + i * 118
                 cv2.rectangle(img, (x, top), (right, top + 104), INK, 1)
                 self.text.put(img, title, (x + 22, top + 14), 22, weight="regular")
@@ -363,7 +363,7 @@ class DashboardHud(Hud):
         cv2.rectangle(img, (x, y + 22), (x + int((right - x) * view["loop_t"] / view["loop_sec"]), y + 30), INK, -1)
 
     def _writing_progress(self, img, view, x, right, y):
-        """Miis Lab 一個字一格：寫完的紅色、正在寫的底下畫線"""
+        """要寫的字一個字一格：寫完的紅色、正在寫的底下畫線"""
         text, letter, done = view.get("text") or "", view.get("letter"), view.get("done")
         if text:
             cell = (right - x) // len(text)

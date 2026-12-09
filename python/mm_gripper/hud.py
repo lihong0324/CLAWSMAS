@@ -381,7 +381,7 @@ class Hud:
                           IVORY, "lm")
         else:
             for title, hint in (("跳舞", "搖擺拍手 → 畫 8 字，16 秒一輪"),
-                                ("寫 Miis Lab", "在空中寫草寫字，寫完筆跡慢慢消失")):
+                                ("寫字", "寫 Miis Lab / CLAWSMAS，寫完筆跡慢慢消失")):
                 self.text.put(img, title, (x, y + int(12 * s)), 16 * s, IVORY, "lm", weight="regular")
                 self.text.put(img, hint, (x, y + int(32 * s)), 12 * s, STONE, "lm")
                 y += int(50 * s)

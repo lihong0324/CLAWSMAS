@@ -1,8 +1,11 @@
 # ============================================================
-# 手臂寫字：用夾爪在空中寫出一串字（預設 Miis Lab），純邏輯（只用 numpy，不碰 Isaac Sim，可離線測試）
+# 手臂寫字：用夾爪在空中寫出一串字（Miis Lab / CLAWSMAS），純邏輯（只用 numpy，不碰 Isaac Sim，可離線測試）
 #
-# 字形：草寫斜體，一個字由幾筆平滑曲線組成（控制點用 Catmull-Rom 連起來，尖角的地方分段），小寫字前後連筆；
-# 座標以「大寫字高 = 1」為單位：u 往右、v 往上，基線 v = 0、小寫字高 0.55。
+# 兩種字形（FONTS）：
+#   script  草寫斜體（Miis Lab）：小寫字前後連筆，小寫字高 0.55
+#   title   標題大寫字（CLAWSMAS）：粗體海報字的骨架，每個字一兩筆、字和字分開寫，只稍微往右斜
+# 一個字由幾筆平滑曲線組成（控制點用 Catmull-Rom 連起來，尖角的地方分段）；
+# 座標以「大寫字高 = 1」為單位：u 往右、v 往上，基線 v = 0。
 # 排版後整串字左右置中，放在一個面向鏡頭的垂直平面上：u -> 世界 +y（畫面右邊）、v -> 世界 +z（上），平面在 x = plane_x。
 # 寫字路徑：先往上抬、再移到第一筆的起點（不會掃到桌上的禮物），每一筆照筆順寫，筆和筆之間提筆移動（不留痕跡），
 # 轉角（方向變超過 CORNER_DEG）停一下再轉，字比較清楚；每一段都是 smoothstep 加減速，最快 speed。
@@ -15,7 +18,8 @@ from dataclasses import dataclass
 import numpy as np
 
 X_HEIGHT = 0.55
-SLANT = 0.22            # 斜體：往上每 1 往右 SLANT
+SLANT = 0.22            # 草寫斜體：往上每 1 往右 SLANT
+TITLE_SLANT = 0.10      # 標題字只稍微斜一點（站得比較穩，但不會死板）
 LINK_V = 0.15           # 連筆的高度：小寫字從這裡進來、從這裡出去，前後兩個字的筆畫接在一起
 CORNER_DEG = 35.0
 MIN_SEG_SEC = 0.25
@@ -59,17 +63,26 @@ def _smooth(pts, passes=_SMOOTH_PASSES, step=_STEP):
     return [tuple(q) for q in p]
 
 
-def _stroke(*runs):
+def _stroke(*runs, slant=SLANT):
     """一筆 = 幾段平滑曲線，段和段的接點是尖角（筆在那裡折回）；最後整筆斜體"""
     pts = []
     for run in runs:
         pts += _smooth(_catmull_rom(run))[1 if pts else 0:]
-    return [(u + SLANT * v, v) for u, v in pts]
+    return [(u + slant * v, v) for u, v in pts]
+
+
+def _title(*runs):
+    return _stroke(*runs, slant=TITLE_SLANT)
 
 
 def _dot(cu, cv, r=0.045):
     a = np.radians(np.linspace(90.0, 450.0, 13))
     return [(cu + SLANT * cv + r * np.cos(t), cv + r * np.sin(t)) for t in a]
+
+
+def _arc(cu, cv, ru, rv, deg0, deg1, n):
+    """橢圓弧上的控制點（角度從 +u 逆時針量）"""
+    return [(cu + ru * np.cos(t), cv + rv * np.sin(t)) for t in np.radians(np.linspace(deg0, deg1, n))]
 
 
 H, L = X_HEIGHT, LINK_V
@@ -107,23 +120,51 @@ GLYPHS = {
 }
 del H, L
 
+# 標題大寫字：字寬 + 字距 0.14 = 下一個字往右移多少；每個字從左上 / 上面起筆（照一般寫大寫字的筆順），
+# 直線的字（L A W M）尖角折回，圓的字（C S）一筆滑過去。斜體前的座標
+_GAP = 0.14
+TITLE_GLYPHS = {
+    # C：右上起筆，逆時針繞大半圈，收在右下（開口朝右）
+    "C": (0.58 + _GAP, [_title(_arc(0.31, 0.5, 0.31, 0.5, 42.0, 318.0, 11))]),
+    # L：直下，到底折向右
+    "L": (0.46 + _GAP, [_title([(0.04, 1.0), (0.04, 0.0)], [(0.04, 0.0), (0.46, 0.0)])]),
+    # A：左下往上到尖、折下到右下；再補一橫
+    "A": (0.62 + _GAP, [_title([(0.0, 0.0), (0.31, 1.0)], [(0.31, 1.0), (0.62, 0.0)]),
+                        _title([(0.12, 0.36), (0.50, 0.36)])]),
+    # W：一筆四折，中間的尖比兩邊低
+    "W": (0.80 + _GAP, [_title([(0.0, 1.0), (0.18, 0.0)], [(0.18, 0.0), (0.40, 0.72)],
+                               [(0.40, 0.72), (0.62, 0.0)], [(0.62, 0.0), (0.80, 1.0)])]),
+    # S：右上起筆，往左上繞、斜過中間、往右下繞，收在左下
+    "S": (0.52 + _GAP, [_title([(0.50, 0.84), (0.40, 0.97), (0.25, 1.0), (0.09, 0.94), (0.04, 0.78),
+                                (0.12, 0.62), (0.28, 0.54), (0.44, 0.44), (0.52, 0.26), (0.46, 0.08),
+                                (0.28, 0.0), (0.12, 0.03), (0.0, 0.16)])]),
+    # M：左下往上、折下到中間的尖（不碰到基線）、折上、再直下到右下
+    "M": (0.74 + _GAP, [_title([(0.0, 0.0), (0.04, 1.0)], [(0.04, 1.0), (0.37, 0.30)],
+                               [(0.37, 0.30), (0.70, 1.0)], [(0.70, 1.0), (0.74, 0.0)])]),
+    " ": (0.40, []),
+}
+del _GAP
 
-def text_bounds(text):
+FONTS = {"script": GLYPHS, "title": TITLE_GLYPHS}
+
+
+def text_bounds(text, font="script"):
     """排版後（斜體）所有筆畫的範圍 (u_min, u_max, v_min, v_max)，字高 = 1"""
-    pts = np.array([q for _, uv in _layout_uv(text) for q in uv])
+    pts = np.array([q for _, uv in _layout_uv(text, font) for q in uv])
     return float(pts[:, 0].min()), float(pts[:, 0].max()), float(pts[:, 1].min()), float(pts[:, 1].max())
 
 
-def text_width(text):
+def text_width(text, font="script"):
     """排版後的總寬（字高 = 1）"""
-    u0, u1, _, _ = text_bounds(text)
+    u0, u1, _, _ = text_bounds(text, font)
     return u1 - u0
 
 
-def _layout_uv(text):
+def _layout_uv(text, font="script"):
+    glyphs = FONTS[font]
     out, u0 = [], 0.0
     for i, ch in enumerate(text):
-        adv, strokes = GLYPHS[ch]
+        adv, strokes = glyphs[ch]
         for stroke in strokes:
             uv = np.asarray(stroke, dtype=float)
             out.append((i, np.column_stack([u0 + uv[:, 0], uv[:, 1]])))
@@ -131,12 +172,12 @@ def _layout_uv(text):
     return out
 
 
-def layout(text, plane_x, y_center, z0, em):
+def layout(text, plane_x, y_center, z0, em, font="script"):
     """[(第幾個字, (N, 3) 世界座標折線), ...]：整串字左右置中在 y_center、z0 = 基線、em = 大寫字高 (m)"""
-    u0, u1, _, _ = text_bounds(text)
+    u0, u1, _, _ = text_bounds(text, font)
     y0 = y_center - 0.5 * (u0 + u1) * em
     return [(i, np.column_stack([np.full(len(uv), plane_x), y0 + uv[:, 0] * em, z0 + uv[:, 1] * em]))
-            for i, uv in _layout_uv(text)]
+            for i, uv in _layout_uv(text, font)]
 
 
 def _split_corners(pts, corner_deg=CORNER_DEG):
@@ -190,9 +231,10 @@ def _seg(pts, speed, **kw):
 class WritingPlan:
     """從 start 開始寫 text 的整段路徑；pose(t) 回傳第 t 秒的目標點、有沒有下筆、第幾個字 / 第幾筆"""
 
-    def __init__(self, text, start, plane_x, y_center, z0, em, speed=0.15, travel_speed=0.2, settle=0.3, rest=None):
+    def __init__(self, text, start, plane_x, y_center, z0, em, speed=0.15, travel_speed=0.2, settle=0.3, rest=None,
+                 font="script"):
         self.text = text
-        strokes = layout(text, plane_x, y_center, z0, em)
+        strokes = layout(text, plane_x, y_center, z0, em, font)
         start = np.asarray(start, dtype=float)
         segs = []
         first = strokes[0][1][0]

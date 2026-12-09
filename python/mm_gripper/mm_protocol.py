@@ -72,7 +72,7 @@ EVENT_RESET_GAME = "reset_game"         # 物體歸位、分數歸零，練習�
 EVENT_START_GAME = "start_game"         # 物體歸位、分數歸零，開始一局（計時）
 EVENT_RESET_CAMERA = "reset_camera"
 EVENT_DANCE_START = "dance_start"       # 專業模式「手臂跳舞」頁：試跳舞（不用等一局結束）
-EVENT_WRITE_START = "write_start"       # 試寫字（手臂寫 Miis Lab，寫完筆跡慢慢消失）
+EVENT_WRITE_START = "write_start"       # 試寫字（手臂寫 Miis Lab / CLAWSMAS，寫完筆跡慢慢消失）
 EVENT_DANCE_STOP = "dance_stop"         # 停止試跳 / 試寫、回原位
 EVENT_REPEAT_SEC = 0.5
 

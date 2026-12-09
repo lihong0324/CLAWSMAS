@@ -19,7 +19,7 @@
 #  13. 手臂推到最左邊 / 最左後角（到不了就停在最遠的地方）放手，都要算分（籃子在桌子左後角）
 #  14. 手臂推到最前面 / 最後面之後還能左右移動（沿著可達範圍的邊界滑動）
 #  15. 一局結束後手臂輪流表演（先跳舞、再寫字、再跳舞；跳舞不碰到禮物）；下一位開始時停下來回原位。專業模式的試跳 / 停止
-#  16. 手臂寫 Miis Lab：左右置中、每一筆留下筆跡、不碰到禮物；寫完筆跡慢慢消失，寫到一半換成跳舞也慢慢消失
+#  16. 手臂寫字（預設 CLAWSMAS）：左右置中、每一筆留下筆跡、不碰到禮物；寫完筆跡慢慢消失，寫到一半換成跳舞也慢慢消失
 #  17. 輕輕握拳（手指只彎 30%，手形判斷成握拳）：照樣夾得住、搬得走，夾爪合到碰到物體，手臂不會被推走
 #  18. 「準備好了」（教學結束）：手臂回到初始關節角度、視角回到初始視角
 #  19. 新手教學的這一步、「準備好了」傳到 Isaac（螢幕 1 的提示卡）
@@ -306,7 +306,7 @@ step(30)
 check("dance_test_start_stop", tested and my["dance"] is None and np.linalg.norm(tcp() - my["home_tcp"]) < 0.02
       and np.allclose(my["target_rot"], rot0),
       f"試跳 {tested}（左右 {np.ptp(ys) * 100:.0f} cm）停止後離原位 {np.linalg.norm(tcp() - my['home_tcp']) * 100:.1f} cm")
-# 16. 寫字：試寫 Miis Lab -> 每一筆都留下筆跡、字左右置中、夾爪照著字走、禮物沒被碰到；
+# 16. 寫字：試寫（預設 CLAWSMAS）-> 每一筆都留下筆跡、字左右置中、夾爪照著字走、禮物沒被碰到；
 #     寫完停一下筆跡慢慢變細變暗、消失後清掉；寫到一半換成跳舞，筆跡也慢慢消失
 def wait_home():
     for _ in range(600):
@@ -340,7 +340,7 @@ ys = np.array([q[1] for _, stroke in my["trail"] for q in stroke])
 mid_y = 0.5 * (ys.min() + ys.max())
 moved = max(np.linalg.norm(pose(i) - p0) for i, p0 in enumerate(obj0))
 counts = g["_my_trail"].GetCurveVertexCountsAttr().Get()
-check("write_miis_lab_leaves_trail", n_strokes == plan.n_strokes and pts > 150 and max(errs) < 0.015
+check(f"write_{plan.text.replace(' ', '_').lower()}_leaves_trail", n_strokes == plan.n_strokes and pts > 150 and max(errs) < 0.015
       and abs(mid_y - g["MY_WRITE_CENTER_Y"]) < 0.01 and moved < 0.01 and my["trail_fade"] is None
       and counts is not None and len(counts) == plan.n_strokes,
       f"筆畫 {n_strokes}/{plan.n_strokes} 點 {pts} 夾爪離字最多 {max(errs) * 1000:.1f} mm "
