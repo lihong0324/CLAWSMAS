@@ -67,6 +67,8 @@ _FALLBACKS = [
     ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 3),
     ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 3),
     ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
+    ("C:/Windows/Fonts/msjh.ttc", 0),                       # Windows：微軟正黑體
+    ("C:/Windows/Fonts/NotoSansTC-VF.ttf", 0),
 ]
 
 

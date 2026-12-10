@@ -15,6 +15,17 @@ SCRIPT = ROOT / "python" / "mm_gripper" / "display_layout.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import display_layout as layout
 
+# These tests exercise the xrandr path; on Windows discover_monitors() would use the Win32 API instead.
+_linux_platform = patch.object(layout.sys, "platform", "linux")
+
+
+def setUpModule():
+    _linux_platform.start()
+
+
+def tearDownModule():
+    _linux_platform.stop()
+
 
 XRANDR = """Monitors: 3
  0: +HDMI-0 1920/527x1080/296-1920+180 HDMI-0
@@ -168,3 +179,14 @@ class DisplayCliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FitAspectTests(unittest.TestCase):
+    def test_fit_keeps_ratio_and_centers_inside_region(self):
+        cases = ((layout.WindowGeometry(1024, 1464, 1536, 0), (1024, 576, 1536, 444)),   # 直的區域：上下置中
+                 (layout.WindowGeometry(2560, 1080, 0, 0), (1920, 1080, 320, 0)),       # 太寬：左右置中
+                 (layout.WindowGeometry(1920, 1080, 1920, 0), (1920, 1080, 1920, 0)))   # 剛好 16:9
+        for region, expected in cases:
+            with self.subTest(region=region):
+                g = layout.fit_aspect(region, 1920, 1080)
+                self.assertEqual((g.width, g.height, g.x, g.y), expected)

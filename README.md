@@ -64,6 +64,33 @@ python -m pytest tests -q                          # 全部通過 = 環境正常
 相機建議固定在螢幕上方，畫面要拍得到雙手舉到胸前的範圍；光線充足、背景不要太雜。
 預設的手機 IP 寫在各資料夾 `camera_source.py` 的 `DEFAULT_SOURCE`，手機 IP 變了改那裡，或啟動時直接帶 IP。
 
+### Windows
+
+已在 Windows 11 + Isaac Sim 5.1（`C:\isaac-sim-5.1`）+ Anaconda 測過。環境照上面第 2 步建，最後多一步：
+
+```powershell
+conda env config vars set PYTHONUTF8=1 -n mm_game    # 避免 cp950 解碼錯誤
+```
+
+單一螢幕測試建議用測試面板（筆電鏡頭）：環境檢查、鏡頭預覽、單螢幕遊玩、左右分割模擬雙螢幕、
+只開 Isaac / 只開手勢端、離線測試、全部停止都在同一個視窗；紀錄存在 `%TEMP%\clawsmas_logs`。
+
+```powershell
+python\mm_gripper\run_test_ui.bat
+```
+
+也可以直接用 `.bat` 啟動（`.sh` 需要 bash / `nice` / Isaac 的 `python.sh`，Windows 不能用）：
+
+```powershell
+python\mm_gripper\run_mm_gripper.bat              # 筆電內建 / 第一台鏡頭（裝置 0）；其他台用 1、2 ...
+python\mm_gripper\run_mm_gripper.bat mouse        # 沒有相機
+python\mm_gripper\run_mm_dual_screen.bat --list-monitors
+python\mm_gripper\run_mm_dual_screen.bat --dry-run usb
+python\mm_gripper\run_mm_dual_screen.bat usb      # 接外接螢幕後：螢幕 1 = Isaac、螢幕 2 = 鏡頭 + HUD
+```
+
+Isaac Sim / conda 不在預設位置的話，設 `ISAAC_SIM_DIR` / `MM_PYTHON`。中文字型用微軟正黑體，音效用 PowerShell 播放。
+
 ## 快速開始
 
 ### 手勢遙控互動遊戲 (mm_class)

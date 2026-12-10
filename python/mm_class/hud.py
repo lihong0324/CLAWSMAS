@@ -52,6 +52,8 @@ _FALLBACKS = [
     ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 3),
     ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 3),
     ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
+    ("C:/Windows/Fonts/msjh.ttc", 0),                       # Windows：微軟正黑體
+    ("C:/Windows/Fonts/NotoSansTC-VF.ttf", 0),
 ]
 
 _EN = {"前": "FWD", "後": "BACK", "左": "L", "右": "R", "上升": "UP", "下降": "DOWN",

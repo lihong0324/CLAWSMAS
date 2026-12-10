@@ -201,7 +201,7 @@ def plot(path, t, data, names):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib import font_manager
-    for fp in ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",):
+    for fp in ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "C:/Windows/Fonts/msjh.ttc"):
         if os.path.isfile(fp):
             font_manager.fontManager.addfont(fp)
             plt.rcParams["font.family"] = font_manager.FontProperties(fname=fp).get_name()

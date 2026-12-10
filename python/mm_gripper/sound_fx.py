@@ -12,6 +12,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 import wave
 
 import numpy as np
@@ -195,7 +196,19 @@ def build_sounds(cache_dir=CACHE_DIR, music_volume=0.35, effect_volume=0.8):
 
 
 # ---- 播放 ----
+_WIN_PLAY = ["powershell", "-NoProfile", "-NonInteractive", "-Command"]   # Windows：一個音效一個程序，跟 pw-play 一樣可以 poll / terminate
+
+
+def _command(cmd, path):
+    if cmd is _WIN_PLAY:
+        quoted = "'" + path.replace("'", "''") + "'"
+        return cmd + [f"(New-Object System.Media.SoundPlayer {quoted}).PlaySync()"]
+    return cmd + [path]
+
+
 def _player():
+    if sys.platform == "win32":
+        return _WIN_PLAY if shutil.which("powershell") else None
     for cmd in (["pw-play", "--media-role", "Game"], ["aplay", "-q"]):
         if shutil.which(cmd[0]):
             return cmd
@@ -213,7 +226,7 @@ class Sound:
         self._fx = []
         if self._cmd is None:
             if enabled:
-                print("[音效] 找不到 pw-play / aplay，不播放聲音")
+                print("[音效] 找不到 pw-play / aplay / powershell，不播放聲音")
             return
         try:
             self._paths = build_sounds(cache_dir)
@@ -229,8 +242,9 @@ class Sound:
 
     def _spawn(self, name):
         try:
-            return subprocess.Popen(self._cmd + [self._paths[name]], stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return subprocess.Popen(_command(self._cmd, self._paths[name]), stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError:
             return None
 
