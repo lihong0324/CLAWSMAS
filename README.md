@@ -1,4 +1,4 @@
-# mm-gesture-control
+# CLAWSMAS
 
 MM 課的手勢遙控遊戲 **CLAWSMAS**：用相機拍雙手，透過 UDP 控制 Isaac Sim 裡的 FR3 七軸手臂 + 三指夾爪。
 
@@ -34,8 +34,8 @@ Isaac Sim 端只用它自己的 Python 和標準函式庫，不需要另外安�
 mm_class 和 mm_gripper 共用同一個 conda 環境 `mm_game`。mm_gripper 的套件包含 mm_class 全部的套件，照下面裝好兩邊都能跑：
 
 ```bash
-git clone https://github.com/lihong0324/mm-gesture-control.git
-cd mm-gesture-control
+git clone https://github.com/lihong0324/CLAWSMAS.git
+cd CLAWSMAS
 conda create -n mm_game python=3.11 -y
 conda activate mm_game
 pip install -r python/mm_gripper/requirements.txt
