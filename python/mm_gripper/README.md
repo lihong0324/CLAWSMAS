@@ -149,11 +149,17 @@
 或用在 MediaPipe 偵測不穩的場合（手離鏡頭遠、背景雜、多人入鏡）。
 手掌大小推深度的方法兩個後端共用。
 
+同一段錄影三種方法的比較（`compare_backends.py`，見[錄影與比較三種方法](#錄影與比較三種方法)）：
+
+![MediaPipe 與 YOLO26 比較](../../images/32_手部辨識_MediaPipe與YOLO26比較.png)
+
 ⚠️ Ultralytics 內建的 `hand-keypoints.yaml` 裡 `flip_idx` 是 `[0,1,2,4,3,10,11,12,13,14,5,…]`，
 左右翻轉增強時會把拇指 MCP/IP、食指 / 無名指的標籤對調。手的影像左右翻轉後拇指還是拇指，
 正確的是不對調（恆等），`train_yolo_hand.py` 會寫一份修正過的 yaml 再訓練。
 
 ## 系統架構
+
+![系統架構](../../images/01_系統架構.png)
 
 ```
  手機 DroidCam ──Wi-Fi MJPEG / v4l2──▶ gesture_controller.py（conda 環境 mm_game）
@@ -211,6 +217,12 @@
 YOLO26 沒有現成的手部模型。**已經訓練好的權重 `models/yolo26n-hand.pt` 有放進 git**，clone 下來就能用
 `--backend yolo` / `--backend fusion`，不用自己訓練；下面的步驟是要重新訓練或改模型時才需要。
 重新訓練後要分享給其他人，再 commit 新的 `models/yolo26n-hand.pt`（`models/` 裡其他檔案不進 git）。
+
+目前這份權重的訓練曲線和驗證集預測：
+
+![YOLO26 訓練曲線](../../images/33_YOLO26訓練曲線.png)
+
+<img src="../../images/34_YOLO26驗證預測.jpg" alt="YOLO26 驗證預測" width="600">
 
 **換成 YOLO26 不會多出深度**：它只輸出畫面上的
 2D 座標，前後一樣是用手掌大小推算；反而少了 MediaPipe 的手指 z，手指朝鏡頭彎時彎曲度比較不準。
@@ -359,6 +371,8 @@ python python/mm_gripper/gesture_controller.py --source mouse --ui dashboard --m
 ```
 
 ### 聖誕場景
+
+![聖誕場景：側面](../../images/12_場景_側面.png)
 
 CLAWSMAS 預設使用「聖誕禮物工坊」：松綠工作桌、奶油白收集籃、紅／金／綠三種可夾物件，
 搭配禮物緞帶、背景聖誕樹、星星、暖色燈串與雪地。原有遊戲規則、物件尺寸、質量、摩擦與碰撞設定不變。
