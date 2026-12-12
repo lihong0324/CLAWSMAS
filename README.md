@@ -1,9 +1,28 @@
 # CLAWSMAS
 
+[![CLAWSMAS：手勢控制機器手臂夾禮物的聖誕遊戲](images/00_代表圖.jpg)](CLAWSMAS_代表圖.png)
+
 MM 課的手勢遙控遊戲 **CLAWSMAS**：用相機拍雙手，透過 UDP 控制 Isaac Sim 裡的 FR3 七軸手臂 + 三指夾爪。
 
 原本放在 [Three_jaw_clamp](https://github.com/lihong0324/Three_jaw_clamp) 的 `python/mm_class`、`python/mm_yolo`，
 獨立成這個專案（`mm_yolo` 在這裡改名為 `mm_gripper`：預設用 MediaPipe，YOLO 只是可選的後端）。
+
+## 遊戲畫面
+
+| | |
+|---|---|
+| <img src="images/10_場景_預設視角.png" alt="預設視角"> | <img src="images/11_場景_夾著禮物到籃子上方.png" alt="夾著禮物到籃子上方"> |
+| 預設視角：聖誕禮物工坊，桌上 3 個禮物、左後角是籃子 | 夾著禮物移到籃子上方，放手就得分 |
+| <img src="images/14_場景_桌子正面計分.png" alt="桌子正面計分"> | <img src="images/15_場景_手臂寫字_CLAWSMAS.png" alt="手臂寫字 CLAWSMAS"> |
+| 放進籃子的禮物，桌子正面的禮物盒會亮起來 | 一局結束後手臂跳舞、在空中寫出 CLAWSMAS |
+
+外圍是一圈聖誕小鎮（左手比 V 拉遠就看得到）：
+
+![聖誕小鎮全景](images/13_場景_聖誕小鎮全景.png)
+
+## 系統架構
+
+![系統架構](images/01_系統架構.png)
 
 ## 目錄結構
 
@@ -108,6 +127,10 @@ Isaac Sim / conda 不在預設位置的話，設 `ISAAC_SIM_DIR` / `MM_PYTHON`�
 大拇指 / 食指 / 中指彎曲 = 三指夾爪的 C / A / B 爪跟著彎（三指固定 120° 對稱）；
 左手握拳 = 離合、比食指 = 轉視角。桌上有方塊 / 圓柱 / 長條，夾起來放進籃子得分。
 手部關鍵點可以用 MediaPipe（預設）或自己訓練的 YOLO26-pose。見 [python/mm_gripper/README.md](python/mm_gripper/README.md)：
+
+![遊戲流程與操作](images/02_遊戲流程與操作.png)
+
+完整的操作說明：[images/03_操作說明.png](images/03_操作說明.png)、[CLAWSMAS_操作說明.pdf](CLAWSMAS_操作說明.pdf)
 
 ```bash
 ./python/mm_gripper/run_mm_gripper.sh <手機 IP 或 /dev/videoN 或 usb 或 mouse>
