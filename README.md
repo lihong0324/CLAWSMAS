@@ -1,6 +1,6 @@
 # CLAWSMAS
 
-![CLAWSMAS：用雙手操控 FR3 機器手臂與三爪夾具](images/41_代表圖_1C_雪夜.png)
+[![CLAWSMAS：手勢控制機器手臂夾禮物的聖誕遊戲](images/00_代表圖.jpg)](CLAWSMAS_代表圖.png)
 
 MM 課的手勢遙控遊戲 **CLAWSMAS**：用相機拍雙手，透過 UDP 控制 Isaac Sim 裡的 FR3 七軸手臂 + 三指夾爪。
 
