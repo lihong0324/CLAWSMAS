@@ -162,3 +162,33 @@ def dance_move(t):
 def smoothstep(x):
     x = min(max(float(x), 0.0), 1.0)
     return x * x * (3.0 - 2.0 * x)
+
+
+# ---- 同時只聽一個手勢程式 ----
+
+OWNER_TIMEOUT_SEC = 1.0       # 正在控制的手勢程式這麼久沒送指令（關掉了）= 換別的程式控制
+
+
+def accept_sender(owner, sid, now, timeout=OWNER_TIMEOUT_SEC):
+    """不小心開了兩個手勢程式（例如上一次的沒關）時，兩邊的指令輪流蓋掉對方：
+    「準備好了！」卡片一閃一閃、在 Isaac 視窗按的空白鍵轉給停在「準備好了」的那個 → 沒校正就開始一局。
+    規則：新開的程式接手控制（最新的那個才是玩家眼前的），之前的程式被忽略；
+    正在控制的程式 timeout 秒沒送指令（關掉了）才讓舊的接回去。
+    owner = {"sid", "t", "retired"}（呼叫端保存，初始 {}）。回傳 (接受?, 是不是換人)"""
+    cur = owner.get("sid")
+    retired = owner.setdefault("retired", [])
+    if sid == cur:
+        owner["t"] = now
+        return True, False
+    alive = cur is not None and now - owner.get("t", -1e9) <= timeout
+    if alive and sid in retired:
+        return False, False
+    if cur is not None:
+        if cur in retired:
+            retired.remove(cur)
+        retired.append(cur)
+        del retired[:-32]
+    if sid in retired:
+        retired.remove(sid)
+    owner["sid"], owner["t"] = sid, now
+    return True, True

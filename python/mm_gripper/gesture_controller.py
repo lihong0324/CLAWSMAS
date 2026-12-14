@@ -192,6 +192,7 @@ class IsaacLink:
         self.telem, self.telem_t = None, -1e9
         self.gaps = []                              # 遙測中斷超過 1 秒的長度（結束時印統計）
         self._event, self._event_id, self._event_t = None, 0, -1e9
+        self.busy_t = -1e9                          # Isaac 說「另一個手勢程式在控制，不聽你的」的時間
 
     def fire(self, event):
         self._event_id += 1
@@ -220,7 +221,11 @@ class IsaacLink:
             except (BlockingIOError, ConnectionRefusedError, OSError):
                 break
             msg = proto.decode(data)
-            if msg and msg.get("type") == "telem":
+            if msg and msg.get("type") == "busy":
+                if time.monotonic() - self.busy_t > 5.0:
+                    print("[UDP] Isaac 正在聽另一個手勢程式（之前開的沒關？），這個程式的指令被忽略")
+                self.busy_t = time.monotonic()
+            elif msg and msg.get("type") == "telem":
                 now = time.monotonic()
                 if self.telem is not None and now - self.telem_t >= 1.0:
                     self.gaps.append(now - self.telem_t)
@@ -231,6 +236,11 @@ class IsaacLink:
     def connected(self):
         # Isaac 偶爾卡一下（載入材質、視窗重繪）不要馬上顯示斷線；真的斷線 2 秒內就會知道
         return time.monotonic() - self.telem_t < ISAAC_TIMEOUT_SEC
+
+    @property
+    def busy(self):
+        """Isaac 最近說它在聽另一個手勢程式"""
+        return time.monotonic() - self.busy_t < ISAAC_TIMEOUT_SEC
 
 
 def _windows_dpi_aware():
@@ -673,6 +683,7 @@ def main():
                     "telem": link.telem if link.connected else None,
                     "flash": flash if now < flash_until else None,
                     "notice": notice if now < notice_until else None,
+                    "busy": link.busy,
                     "camera_error": ((cam.last_error or ("相機畫面中斷，等待重新連線" if camera_stale else None))
                                      if cam is not None else None),
                     "camera_stale": camera_stale,
@@ -728,6 +739,8 @@ def main():
                 end_tutorial("完成")                # 「教學完成！」時按空白鍵：不用等，直接到「準備好了！」
             elif key == ord(" ") and stage == "result":
                 next_player()
+            elif key == ord(" ") and stage == "calib":
+                notice, notice_until = "還沒開始：先完成手部校正（K），或點「跳過校正」", now + 2.0
             elif key == ord(" "):
                 paused = not paused
                 print("[狀態] 暫停" if paused else "[狀態] 繼續")
@@ -748,9 +761,9 @@ def main():
                 mapper.open_gripper()
                 if pad_ctl is not None:
                     pad_ctl.open_gripper()
+                print("[夾爪] 張開")
             elif key == ord("j"):
                 switch_control()
-                print("[夾爪] 張開")
             elif key == ord("g"):
                 locked = mapper.toggle_grip_lock()
                 print(f"[夾爪] {'鎖定（手指動作不影響夾爪）' if locked else '解鎖，跟著手指'}")

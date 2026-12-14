@@ -207,3 +207,197 @@ print("switch ok, pad clutch id", pad_id)
                             env={**os.environ, "PYTHONPATH": str(source)},
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_space_before_calibration_never_starts_a_round(tmp_path):
+    """還沒校正 / 教學前：鍵盤空白鍵、手把 OPTIONS、Isaac 視窗的空白鍵都不會開始一局"""
+    source = Path(__file__).resolve().parents[1] / "python" / "mm_gripper"
+    program = r'''
+import sys, time, types
+from unittest.mock import patch
+import numpy as np
+import cv2
+import gesture_controller as controller
+import gamepad
+from tuning import Tuning
+
+loops = [0]
+
+class Camera:
+    last_error = None
+    def __init__(self, *args, **kwargs): self.fid = 0
+    def start(self): return self
+    def read(self):
+        self.fid += 1
+        return self.fid, np.zeros((720, 1280, 3), np.uint8)
+    def stop(self): pass
+
+class Tracker:
+    has_z = True
+    name = "test"
+    def process(self, frame): return []
+    def close(self): pass
+
+class Pad:
+    name = "Fake Pad"
+    def __init__(self): pass
+    def read(self):
+        if 20 <= loops[0] < 22: return gamepad.PadState(buttons=frozenset({"options"}))   # 手勢模式按 OPTIONS
+        return gamepad.PadState()
+    def close(self): pass
+
+sys.modules["hand_tracker"] = types.SimpleNamespace(create_tracker=lambda *a, **kw: Tracker())
+import camera_source
+camera_source.CameraSource = Camera
+gamepad.PadReader = Pad
+sent, fired = [], []
+
+def wait(delay):
+    loops[0] += 1
+    return {10: ord(" "), 60: ord("q")}.get(loops[0], -1)
+
+def send(link, out, paused, params=None, tutorial=None, stage=None):
+    sent.append((loops[0], stage))
+
+def fire(link, event):
+    fired.append((loops[0], event))
+
+def poll(link):                                   # 假的 Isaac：第 30 圈在 Isaac 視窗按了空白鍵
+    link.telem = {"type": "telem", "space": 1 if loops[0] >= 30 else 0, "game": {"state": "off"}}
+    link.telem_t = time.monotonic()
+
+sys.argv = ["gesture_controller.py", "--source", "usb", "--mode", "play", "--no-sound"]
+with patch.object(controller, "Tuning", lambda: Tuning(path="")), \
+     patch.object(controller.IsaacLink, "send", send), \
+     patch.object(controller.IsaacLink, "fire", fire), \
+     patch.object(controller.IsaacLink, "poll", poll), \
+     patch.object(controller.time, "sleep"), \
+     patch.object(cv2, "namedWindow"), patch.object(cv2, "resizeWindow"), \
+     patch.object(cv2, "setWindowTitle"), patch.object(cv2, "destroyAllWindows"), \
+     patch.object(cv2, "setMouseCallback"), patch.object(cv2, "imshow"), patch.object(cv2, "moveWindow"), \
+     patch.object(cv2, "waitKey", wait), patch.object(cv2, "getWindowProperty", return_value=1):
+    controller.main()
+
+assert {s for n, s in sent if n < 60} == {"calib"}, sent       # 60 = 按 q 離開（送放開）
+assert controller.proto.EVENT_START_GAME not in [e for _, e in fired], fired
+print("space ignored before calibration")
+'''
+    result = subprocess.run([sys.executable, "-c", program], cwd=tmp_path,
+                            env={**os.environ, "PYTHONPATH": str(source)},
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_random_keys_and_pad_soak_keeps_the_game_flow(tmp_path):
+    """穩定性：亂按鍵盤 + 亂按手把（含中途切換手勢 / 手把）跑幾千圈，不會當掉，
+    而且一局只能從「準備好了」開始（不會跳過校正 / 教學），遊戲結束一定到結果畫面"""
+    source = Path(__file__).resolve().parents[1] / "python" / "mm_gripper"
+    program = r'''
+import random, sys, time, types
+from unittest.mock import patch
+import numpy as np
+import cv2
+import gesture_controller as controller
+import gamepad
+from tuning import Tuning
+
+rng = random.Random(7)
+LOOPS = 4000
+loops = [0]
+stages = []                                     # 每一圈的 stage（send 收到的）
+fired = []
+
+class Camera:
+    last_error = None
+    def __init__(self, *args, **kwargs): self.fid = 0
+    def start(self): return self
+    def read(self):
+        if rng.random() < 0.9:                  # 偶爾沒有新畫面
+            self.fid += 1
+        return self.fid, np.zeros((480, 640, 3), np.uint8)
+    def stop(self): pass
+
+class Tracker:
+    has_z = True
+    name = "test"
+    def process(self, frame): return []
+    def close(self): pass
+
+BUTTONS = ["cross", "circle", "options", "create", "triangle", "square"]
+class Pad:
+    def __init__(self): self.name = "Fake Pad"
+    def read(self):
+        r = rng.random()
+        if r < 0.03:
+            self.name = "" if self.name else "Fake Pad"      # 拔掉 / 接上
+        if not self.name:
+            return None
+        if r < 0.25:
+            return gamepad.PadState(lx=rng.uniform(-1, 1), ly=rng.uniform(-1, 1), rx=rng.uniform(-1, 1),
+                                    ry=rng.uniform(-1, 1), l2=rng.random(), r2=rng.random(),
+                                    buttons=frozenset(rng.sample(BUTTONS, rng.randint(0, 2))))
+        return gamepad.PadState()
+    def close(self): pass
+
+sys.modules["hand_tracker"] = types.SimpleNamespace(create_tracker=lambda *a, **kw: Tracker())
+import camera_source
+camera_source.CameraSource = Camera
+gamepad.PadReader = Pad
+
+KEYS = " " * 6 + "tkbhrocgj-=p"
+def wait(delay):
+    loops[0] += 1
+    if loops[0] >= LOOPS:
+        return ord("q")
+    return ord(rng.choice(KEYS)) if rng.random() < 0.08 else -1
+
+def send(link, out, paused, params=None, tutorial=None, stage=None):
+    stages.append(stage)
+    assert np.all(np.isfinite(out.hand)) and (out.arm_vel is None or np.all(np.isfinite(out.arm_vel)))
+
+game = {"state": "off", "until": 0, "space": 0}
+def fire(link, event):
+    fired.append((loops[0], stages[-1] if stages else None, event))
+    if event == controller.proto.EVENT_START_GAME:
+        game["state"], game["until"] = "playing", loops[0] + rng.randint(5, 200)
+    elif event == controller.proto.EVENT_RESET_GAME:
+        game["state"] = "practice"
+
+def poll(link):                                 # 假的 Isaac：一局跑一陣子就結束；偶爾在 Isaac 視窗按空白鍵、偶爾斷線
+    if game["state"] == "playing" and loops[0] >= game["until"]:
+        game["state"] = "finished"
+    if rng.random() < 0.01:
+        game["space"] += 1
+    if rng.random() < 0.97:
+        link.telem = {"type": "telem", "space": game["space"],
+                      "game": {"state": game["state"], "score": 1, "total": 3,
+                               "result": {"reason": "time", "score": 1, "total": 3, "time_used": 120.0}}}
+        link.telem_t = time.monotonic()
+
+sys.argv = ["gesture_controller.py", "--source", "usb", "--mode", "play", "--no-sound"]
+with patch.object(controller, "Tuning", lambda: Tuning(path="")), \
+     patch.object(controller.Calibration, "save", lambda self: None), \
+     patch.object(controller.IsaacLink, "send", send), \
+     patch.object(controller.IsaacLink, "fire", fire), \
+     patch.object(controller.IsaacLink, "poll", poll), \
+     patch.object(controller.time, "sleep"), \
+     patch.object(cv2, "namedWindow"), patch.object(cv2, "resizeWindow"), \
+     patch.object(cv2, "setWindowTitle"), patch.object(cv2, "destroyAllWindows"), \
+     patch.object(cv2, "setMouseCallback"), patch.object(cv2, "imshow"), patch.object(cv2, "moveWindow"), \
+     patch.object(cv2, "waitKey", wait), patch.object(cv2, "getWindowProperty", return_value=1):
+    controller.main()
+
+seq = [s for s in stages if s is not None]
+bad = [(a, b) for a, b in zip(seq, seq[1:]) if b == "play" and a not in ("ready", "play")]
+assert not bad, bad                                                    # 一局只能從「準備好了」開始
+starts = [f for f in fired if f[2] == controller.proto.EVENT_START_GAME]
+assert all(f[1] in ("ready", "play") for f in starts), starts
+counts = {s: seq.count(s) for s in set(seq)}
+assert {"calib", "tutorial", "ready", "play", "result"} <= set(counts), counts   # 整個流程都有跑到
+print("soak ok", loops[0], counts, "starts", len(starts))
+'''
+    result = subprocess.run([sys.executable, "-c", program], cwd=tmp_path,
+                            env={**os.environ, "PYTHONPATH": str(source)},
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    print(result.stdout.splitlines()[-1])

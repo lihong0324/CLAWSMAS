@@ -433,12 +433,16 @@ class DashboardHud(Hud):
             y = self._notice(img, "相機影像中斷", info.get("camera_error") or "等待相機恢復，手部追蹤已停止", y)
         if info.get("paused"):
             y = self._notice(img, "暫停中", "按空白鍵繼續遊玩", y)
-        if not info.get("isaac_ok"):
+        if info.get("busy"):
+            y = self._notice(img, "另一個手勢程式正在控制 Isaac", "之前開的沒關？Isaac 只聽最新開的程式，請關掉舊的那個視窗", y)
+        elif not info.get("isaac_ok"):
             y = self._notice(img, "等待 Isaac Sim", "請啟動模擬器，連線後即可操作", y)
         if out.too_far:
             y = self._notice(img, "手離鏡頭太遠", "請把手靠近鏡頭", y)
         calib = info.get("calib")
         stage = info.get("stage")
+        if (stage in ("ready", "result") or (stage == "calib" and calib is None)) and info.get("notice"):   # 這幾個畫面下面會 return
+            y = self._notice(img, "操作提示", info["notice"], y, INK)
         if stage == "calib" and calib is None:
             self._notice(img, "開始前：校正手部", "右手放進右邊的圓圈，按 K 開始；跟著圓圈上的指示張開、握拳，大約 7 秒",
                          y, actions=(("開始校正（K）", ("calib", "start")), ("跳過校正", ("calib", "skip"))))
