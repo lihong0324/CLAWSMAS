@@ -71,7 +71,7 @@ PARAMS = (
     Param("home_radius", "預設位置圓圈大小", "local", 0.02, 0.08, 0.30, 100.0, "%", 0),
     Param("home_dwell_sec", "圓圈裡要停多久", "local", 0.05, 0.0, 1.0, 1.0, "秒", 2),
     Param("dance_style", "一局結束時表演", "isaac", 1, 0, 2, 1.0, "", 0,
-          choices=((0.0, "跳舞"), (1.0, "寫字"), (2.0, "輪流（先跳舞、再寫字）")), page="dance"),
+          choices=((0.0, "跳舞"), (1.0, "寫字"), (2.0, "輪流（先寫字、再跳舞）")), page="dance"),
     Param("write_text", "寫什麼字", "isaac", 1, 0, 1, 1.0, "", 0,
           choices=((0.0, "Miis Lab（草寫）"), (1.0, "CLAWSMAS（標題字）")), page="dance"),
 )

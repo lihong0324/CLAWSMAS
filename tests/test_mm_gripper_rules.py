@@ -453,7 +453,7 @@ def test_dance_style_param_lives_on_the_dance_page():
     params = [r[0] for r in t.rows(cfg, telem)]
     dance = t.rows(cfg, telem, page="dance")
     assert "dance_style" not in params and [r[0] for r in dance] == ["dance_style", "write_text"]
-    assert dance[0][2] == "輪流（先跳舞、再寫字）"
+    assert dance[0][2] == "輪流（先寫字、再跳舞）"
     assert t.adjust("dance_style", 1, cfg, telem=telem) == 0.0                     # 選項循環：輪流 -> 跳舞
     assert t.isaac_params()["dance_style"] == 0.0
 
