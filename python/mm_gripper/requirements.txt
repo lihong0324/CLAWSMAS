@@ -8,5 +8,6 @@ mediapipe>=0.10.14      # MediaPipe 後端（預設）；會一起裝 opencv-con
 ultralytics>=8.4        # YOLO26 後端 / 訓練（會一起裝 torch；要 GPU 版 torch 請照 pytorch.org 指示）
 numpy
 pillow
+pygame                  # PS5 手把模式（--source gamepad）
 pyyaml
 pytest

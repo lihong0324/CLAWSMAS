@@ -11,12 +11,14 @@
 #   python gesture_controller.py --source 192.168.1.23 --gain 0.8   # 指定 DroidCam 手機（預設 auto：有 USB 攝影機就用它）
 #   python gesture_controller.py --source usb                     # USB 網路攝影機（例如 Logitech C922）
 #   python gesture_controller.py --source mouse                   # 沒有相機：滑鼠模擬
+#   python gesture_controller.py --source gamepad                 # PS5 手把（不用相機，見 gamepad.py）
 #
 # 畫面模式：左上角的「遊玩 / 專業」按鈕（或按 P）切換。專業模式右邊多一欄參數面板，用滑鼠按 − / ＋ 調整
 #           （夾取範圍、手臂靈敏度…），調過的值存在 calib/tuning.json
 # 視窗按鍵：空白鍵 暫停   H 回原位（視角也重設）   C 重設視角   R 重新開始（分數 + 物體）   O 張開夾爪
 #           G 鎖住 / 解鎖夾爪（搬運時手指亂動也不會鬆開）   K 校正手（張開 -> 握拳）
 #           - / = 手臂倍率 ×0.8 / ×1.25（敏感度）   V 開始 / 停止錄影   M 切換鏡像   Q / Esc 離開
+#           J 手勢 <-> PS5 手把（遊戲中隨時切換，手把的 CREATE 鍵也可以；見 gamepad.py）
 # ============================================================
 
 import argparse
@@ -57,7 +59,7 @@ HUD_MIN_HEIGHT = 720
 def parse_args():
     ap = argparse.ArgumentParser(description="手勢控制 Isaac Sim FR3 手臂 + 三指夾爪")
     ap.add_argument("--source", default=DEFAULT_SOURCE,
-                    help=f"相機：auto / usb（USB 網路攝影機）/ 手機 IP[:埠] / 裝置編號 / /dev/videoN / 串流網址 / mouse，"
+                    help=f"相機：auto / usb（USB 網路攝影機）/ 手機 IP[:埠] / 裝置編號 / /dev/videoN / 串流網址 / mouse / gamepad（PS5 手把），"
                          f"預設 {DEFAULT_SOURCE}（有 USB 網路攝影機就用它，沒有就用 DroidCam）")
     ap.add_argument("--reader", choices=("opencv", "mjpeg"), default="opencv",
                     help="網路串流的讀取方式：opencv（預設）/ mjpeg（自己讀 HTTP，camera_check.py 建議時用）")
@@ -102,7 +104,7 @@ def build_config(args, tuning=None):
     cfg = MapperConfig(assign=args.assign, depth_invert=args.depth_invert, grip_mode=args.grip_mode,
                        clutch_mode="left_fist" if args.two_hand else "one_hand",
                        # 滑鼠模式的「手」就在滑鼠的位置，沒有進出畫面的問題
-                       home_zone=not (args.no_home_zone or args.source == "mouse"))
+                       home_zone=not (args.no_home_zone or args.source in ("mouse", "gamepad")))
     if tuning is not None:
         tuning.apply_local(cfg)             # 專業模式調過的值；下面命令列有指定的話以命令列為準
     if args.arm_mode is not None:
@@ -285,10 +287,22 @@ def main():
     fullscreen = args.fullscreen
     display_configured = False
 
-    mouse = cam = tracker = None
+    mouse = cam = tracker = pad_ctl = pad_reader = None
+    use_pad = args.source == "gamepad"      # 目前用手把控制（用相機玩的時候 J / 手把 CREATE 隨時切換）
     backend_name = "滑鼠模擬"
+    if args.source != "mouse":
+        from gamepad import TOGGLE_KEY, PadControl, PadReader, legend_frame
+        try:
+            pad_reader = PadReader()
+            pad_ctl = PadControl(cfg.rate_speed)
+        except RuntimeError as exc:
+            if use_pad:
+                raise
+            print(f"[手把] {exc}（不影響手勢操作）")
     if args.source == "mouse":
         mouse = MouseHands(args.width, args.height)
+    elif use_pad:
+        backend_name = "PS5 手把"
     else:
         from camera_source import CameraSource
         from hand_tracker import create_tracker
@@ -305,7 +319,7 @@ def main():
             cam.last_error = str(exc).split("\n", 1)[0] + "；接上相機後會自動連線"
             print(f"[相機] {exc}")
             cam.start_retry()
-    kind = "3d" if (mouse is not None or tracker.has_z) else "2d"
+    kind = "3d" if (tracker is None or tracker.has_z) else "2d"
     try:
         cv2.setWindowTitle(WINDOW, f"{WINDOW} - {backend_name}")
     except cv2.error:
@@ -416,11 +430,14 @@ def main():
         print("[遊戲] 開始一局")
 
     def first_stage():
-        """第一位 / 下一位玩家從校正開始；滑鼠模式的手是假的，不校正（校正結果會存檔，蓋掉真的手量出來的值）"""
+        """第一位 / 下一位玩家從校正開始；滑鼠模式的手是假的，不校正（校正結果會存檔，蓋掉真的手量出來的值）。
+        手把模式沒有手可以校正，教學也是教手勢的：直接到「準備好了！」"""
         nonlocal stage, calib
         calib = None
         tutorial.stop()
-        if mouse is None:
+        if use_pad:
+            end_tutorial("手把模式不用校正和教學")
+        elif mouse is None:
             stage = "calib"
             link.fire(proto.EVENT_RESET_GAME)
             print("[校正] 按 K 開始手部校正（點「跳過校正」跳過）")
@@ -444,6 +461,37 @@ def main():
         print("[遊戲] 換下一位玩家")
         first_stage()
 
+    pad_shown, pad_frame = "", None              # 手把模式：目前畫的操作說明是哪一支手把（"" = 還沒畫）
+
+    def switch_control():
+        """J / 手把 CREATE：手勢 <-> 手把。換的時候手臂停在原地、重新定錨（不會跳），
+        換成手把時夾爪維持原狀（夾著的東西不會掉）；換回手勢時雙手要先放回圓圈（同 B）"""
+        nonlocal use_pad, calib, notice, notice_until, last_frame_t, pad_shown
+        now_ = time.monotonic()
+        if not use_pad and pad_ctl is None:
+            notice, notice_until = "手把模式需要 pygame（pip install pygame）", now_ + 3.0
+            return
+        if use_pad and cam is None:
+            notice, notice_until = "沒有相機，只能用手把", now_ + 2.0
+            return
+        use_pad = not use_pad
+        hud.hide_home_zones = use_pad
+        if use_pad:
+            pad_ctl.begin(mapper.clutch_id, out.grasp if out.grip is not None else 0.0)
+            pad_shown = ""                          # 重畫操作說明
+            if calib is not None or stage in ("calib", "tutorial"):
+                calib = None
+                end_tutorial("改用手把，跳過校正和教學")
+            msg = "改用 PS5 手把（J / CREATE 換回手勢）" + ("" if pad_reader.name else "：請接上手把")
+        else:
+            mapper.clutch_id = max(mapper.clutch_id, pad_ctl.clutch_id)   # 下一次握住用新的 id：Isaac 重新定錨
+            mapper.recenter_hands()
+            last_frame_t = now_                     # 手把期間沒處理相機畫面，不要當成相機卡住
+            msg = "改用手勢：右手、左手各放回圓圈"
+        print(f"[控制] {msg}")
+        notice, notice_until = msg, now_ + 3.0
+
+    hud.hide_home_zones = use_pad
     first_stage()
 
     try:
@@ -451,9 +499,18 @@ def main():
             now = time.monotonic()
             dt, last_loop_t = now - last_loop_t, now
             new_frame = False
+            pad_state = pad_reader.read() if pad_reader is not None else None
             if mouse is not None:
                 frame = mouse.frame()
                 hands = mouse.hands(dt)
+                new_frame = True
+                time.sleep(1.0 / 60)
+            elif use_pad:                           # 手把：不跑手部辨識（省 CPU），畫面換成操作說明
+                if pad_reader.name != pad_shown:            # 操作說明只在接上 / 拔掉手把時重畫
+                    pad_shown = pad_reader.name
+                    pad_frame = legend_frame(hud.text, args.width, args.height, pad_shown, can_switch=cam is not None)
+                frame = pad_frame
+                hands = []
                 new_frame = True
                 time.sleep(1.0 / 60)
             else:
@@ -482,6 +539,13 @@ def main():
                     stalled = False
                 h, w = frame.shape[:2]
                 out = mapper.update(hands, w, h, now)
+                if pad_ctl is not None:
+                    pad_out, pad_keys = pad_ctl.update(pad_state, dt)
+                    if use_pad:                     # 手把模式：指令全部來自手把（mapper 只給 HUD 用）
+                        out = pad_out
+                    else:                           # 手勢模式：手把只認「切換」鍵
+                        pad_keys = [k for k in pad_keys if k == TOGGLE_KEY]
+                    click_keys.extend(ord(k) for k in pad_keys)
                 if calib is not None:
                     calib.update(mapper.right_hand, now, calib_in_zone(w, h))
                     if calib.done:
@@ -495,7 +559,9 @@ def main():
                         calib = None
                         if stage == "calib":
                             start_tutorial()
-                if prev_clutch and not out.clutch:
+                if use_pad:
+                    pass                            # 手把沒有離合：只在接上 / 拔掉時印訊息（PadReader）
+                elif prev_clutch and not out.clutch:
                     r = mapper.right
                     if cfg.clutch_mode == "one_hand":
                         reason = "右手不在畫面"
@@ -533,7 +599,7 @@ def main():
                     link.fire(proto.EVENT_WRITE_START)
                 elif action == ("dance", "stop"):
                     link.fire(proto.EVENT_DANCE_STOP)
-                elif action == ("calib", "start") and calib is None:
+                elif action == ("calib", "start") and calib is None and not use_pad:
                     toggle_calib()
                 elif action == ("calib", "skip"):
                     if calib is not None:
@@ -600,10 +666,10 @@ def main():
                 if last_score is not None and score is not None and score > last_score:
                     flash, flash_until = f"+{score - last_score} 放進籃子！", now + 1.2
                 last_score = score
-                camera_stale = mouse is None and (last_fid < 0 or now - last_frame_t > CAMERA_STALE_SEC)
+                camera_stale = cam is not None and not use_pad and (last_fid < 0 or now - last_frame_t > CAMERA_STALE_SEC)
                 info = {
                     "fps": 0.0 if camera_stale else fps, "paused": paused, "isaac_ok": link.connected,
-                    "backend": backend_name + (f" {infer_ms:.0f} ms" if tracker is not None else ""),
+                    "backend": "PS5 手把" if use_pad else backend_name + (f" {infer_ms:.0f} ms" if tracker is not None else ""),
                     "telem": link.telem if link.connected else None,
                     "flash": flash if now < flash_until else None,
                     "notice": notice if now < notice_until else None,
@@ -680,6 +746,10 @@ def main():
                 link.fire(proto.EVENT_RESET_CAMERA)
             elif key == ord("o"):
                 mapper.open_gripper()
+                if pad_ctl is not None:
+                    pad_ctl.open_gripper()
+            elif key == ord("j"):
+                switch_control()
                 print("[夾爪] 張開")
             elif key == ord("g"):
                 locked = mapper.toggle_grip_lock()
@@ -690,13 +760,15 @@ def main():
                 print(f"[敏感度] 手臂倍率 左右上下 ×{gx:.2f}、前後 ×{gz:.2f}")
                 notice, notice_until = f"手臂倍率 ×{gx:.2f}", now + 1.5
             elif key == ord("v"):
-                if mouse is not None:
-                    print("[錄影] 滑鼠模式沒有相機畫面可以錄")
+                if cam is None:
+                    print("[錄影] 滑鼠 / 手把模式沒有相機畫面可以錄")
                 elif recorder.active:
                     recorder.stop()
                     notice, notice_until = "錄影已存檔（路徑見終端機）", now + 3.0
                 else:
                     recorder.start(now)
+            elif key in (ord("t"), ord("k")) and use_pad:
+                print("[控制] 手把模式沒有手勢校正 / 教學（按 J 換回手勢）")
             elif key == ord("t"):
                 if tutorial.active:
                     end_tutorial("跳過")
@@ -713,7 +785,7 @@ def main():
                 toggle_calib()
             elif key in (ord("["), ord("]")) and mouse is not None:
                 mouse.zoom(1 if key == ord("]") else -1)
-            elif key == ord("m") and mouse is None:
+            elif key == ord("m") and cam is not None:
                 mirror = not mirror
                 print(f"[狀態] 鏡像 {'開' if mirror else '關'}")
             if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
@@ -739,6 +811,8 @@ def main():
             cam.stop()
         if tracker is not None:
             tracker.close()
+        if pad_reader is not None:
+            pad_reader.close()
         cv2.destroyAllWindows()
 
 

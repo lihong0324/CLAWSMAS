@@ -187,6 +187,7 @@ class Hud:
         self.cfg = mapper_cfg
         self.text = TextRenderer(font_path)
         self.buttons = []               # [(x0, y0, x1, y1, action)]：這一幀畫出來的按鈕
+        self.hide_home_zones = False    # 手把模式：不用叫人把手放進圓圈
 
     def hit(self, x, y):
         """滑鼠點在哪個按鈕上；沒點到回傳 None"""
@@ -411,7 +412,7 @@ class Hud:
 
     def _draw_home_zones(self, img, mapper, w, h, s):
         """還沒回到預設位置的手：畫出要放回去的圓圈（右手一定畫；左手在畫面裡才畫，單手操作時不用管它）"""
-        if not self.cfg.home_zone:
+        if not self.cfg.home_zone or self.hide_home_zones:
             return
         r, l = mapper.right, mapper.left
         for side, show, palm, label, col, dwell in (

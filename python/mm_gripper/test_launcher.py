@@ -26,7 +26,7 @@ LOG_DIR = os.path.join(os.environ.get("TEMP", HERE), "clawsmas_logs")
 # 鏡頭預覽 / 環境檢查會在這個程式裡開鏡頭：Media Foundation 不關硬體轉換要等約 9 秒（要在 import cv2 之前）
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 
-CAMERA_CHOICES = ("0  筆電鏡頭", "1  第二台鏡頭", "mouse  滑鼠模擬（不用鏡頭）")
+CAMERA_CHOICES = ("0  筆電鏡頭", "1  第二台鏡頭", "mouse  滑鼠模擬（不用鏡頭）", "gamepad  PS5 手把（不用鏡頭）")
 # Isaac 的輸出很多，紀錄區只顯示這些（完整的在 LOG_DIR）
 ISAAC_KEYWORDS = ("[MY]", "[RESULT]", "[CHECK]", "Traceback", "Error", "error:", "Exception", "[字型]")
 # MediaPipe / TFLite 的底層訊息、Isaac 的 [Warning]：不影響遊戲，只留在完整紀錄裡
