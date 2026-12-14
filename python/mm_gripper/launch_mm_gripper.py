@@ -32,7 +32,7 @@ display_args, _ = display_parser.parse_known_args()
 MM_DIR = os.path.dirname(os.path.abspath(__file__))              # python/mm_gripper/
 PY_DIR = os.path.dirname(MM_DIR)                                 # python/
 sys.path.insert(0, PY_DIR)
-from isaac_eco import ECO_MAX_FPS, apply_eco_render, eco_requested  # noqa: E402
+from isaac_eco import ECO_MAX_FPS, ECO_RESOLUTION_SCALE, apply_eco_render, eco_requested  # noqa: E402
 
 ECO = eco_requested(sys.argv, os.environ)
 if display_args.max_fps is None:           # 指令列 > MM_ISAAC_FPS > 省電模式 20 / 一般 30
@@ -112,6 +112,10 @@ if GAME_VIEW and not HEADLESS:
         print(f"[MY] toggle_ui 動作不可用（{e}），改用 /app/window/hideUi")
     if not display_args.dashboard:
         print("[MY] 只顯示遊玩畫面：F7 = 顯示 / 隱藏介面，F11 = 全螢幕")
+
+if ECO:
+    # 儀表板每次調整大小都會重設成 MY_RENDER_SCALE（控制腳本裡是 0.8）：省電模式要蓋掉它，不然雙螢幕又變回 0.8
+    shared_globals["MY_RENDER_SCALE"] = ECO_RESOLUTION_SCALE
 
 dashboard = None
 if display_args.dashboard and not HEADLESS:
