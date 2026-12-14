@@ -740,7 +740,7 @@ def main():
             elif key == ord(" ") and stage == "result":
                 next_player()
             elif key == ord(" ") and stage == "calib":
-                notice, notice_until = "還沒開始：先完成手部校正（K），或點「跳過校正」", now + 2.0
+                notice, notice_until = "請先校正手部（K）", now + 2.0
             elif key == ord(" "):
                 paused = not paused
                 print("[狀態] 暫停" if paused else "[狀態] 繼續")
