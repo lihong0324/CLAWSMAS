@@ -249,6 +249,7 @@ class DashboardHud(Hud):
             stage, "繼續遊玩" if info.get("paused") else "暫停")
         shortcuts = (("H", "回原位", "h"), ("B", "雙手回預設位置", "b"), ("R", "重新開始", "r"), ("O", "張開夾爪", "o"),
                      ("空白鍵", space_label, " "),
+                     ("J", "換回手勢" if self.hide_home_zones else "換成手把", "j"),   # hide_home_zones = 手把模式
                      ("P", "專業模式", "p"), ("Q", "離開", "q"))
         for i, (key_label, label, key) in enumerate(shortcuts):
             y = 602 + i * 56
