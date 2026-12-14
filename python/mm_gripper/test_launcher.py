@@ -141,6 +141,7 @@ class Launcher:
         self.theme = tk.StringVar(value="christmas")
         self.ratio = tk.IntVar(value=50)
         self.minimize = tk.BooleanVar(value=True)
+        self.eco = tk.BooleanVar(value=os.environ.get("MM_ECO", "").strip().lower() in ("1", "true", "yes", "on"))
         rows = (("鏡頭", ttk.Combobox(cfg, textvariable=self.camera, values=CAMERA_CHOICES, width=28, state="readonly")),
                 ("手部追蹤", ttk.Combobox(cfg, textvariable=self.backend, values=("mediapipe", "yolo", "fusion"),
                                        width=12, state="readonly")),
@@ -159,6 +160,8 @@ class Launcher:
         ttk.Label(ratio_row, text="%").pack(side="left")
         ttk.Checkbutton(cfg, text="開遊戲後自動縮小這個面板", variable=self.minimize).grid(
             row=3, column=0, columnspan=4, sticky="w", **pad)
+        ttk.Checkbutton(cfg, text="Isaac 省電模式（筆電太燙時：每秒 20 張、半解析度、關反射等特效）",
+                        variable=self.eco).grid(row=4, column=0, columnspan=4, sticky="w", **pad)
 
         # 主要按鈕
         main = ttk.LabelFrame(frm, text="遊玩測試", padding=8)
@@ -282,6 +285,8 @@ class Launcher:
         cmd = ["cmd", "/c", python_bat, os.path.join(HERE, "launch_mm_gripper.py"), "--scene-theme", self.theme.get()]
         if split:
             cmd += ["--dashboard", "--window-geometry", geometry]
+        if self.eco.get():
+            cmd.append("--eco")
         return self._spawn("Isaac", cmd, ROOT, self._env(isaac=True), ISAAC_KEYWORDS)
 
     def start_gesture(self, split, geometry=None):

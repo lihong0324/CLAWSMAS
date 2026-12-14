@@ -114,6 +114,9 @@ Isaac Sim / conda 不在預設位置的話，設 `ISAAC_SIM_DIR` / `MM_PYTHON`�
 - 雙螢幕要交換（Isaac 放外接螢幕）：`setx MM_SIM_MONITOR secondary`、`setx MM_CAMERA_MONITOR primary`，
   `run_mm_dual_screen.bat` 會直接讀這兩個設定，不用重開 VS Code。
 - Isaac 每秒最多畫 30 張（筆電顯卡不會一直滿載）：`MM_ISAAC_FPS=60` 改成 60，`0` = 不限。所有平台都套用。
+- **省電模式**（筆電太燙時）：測試面板勾「Isaac 省電模式」，或 `set MM_ECO=1` 後再跑 `.bat`（Linux：`MM_ECO=1 ./run_mm_gripper.sh ...`，
+  或 `launch_mm_gripper.py --eco`）。每秒 20 張、Viewport 半解析度、關掉反射 / 半透明 / 環境光遮蔽 / 間接光；
+  物理、夾取、計分都不變，只是畫面比較糊。設定在 `python/isaac_eco.py`。
 - B 鍵 = 雙手回預設位置：左右手都要放回自己的圓圈才重新生效（左右手認錯時也用它），手臂不動；H 才是手臂回原位。
 
 ## 快速開始
