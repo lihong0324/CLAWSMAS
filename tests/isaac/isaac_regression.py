@@ -18,7 +18,7 @@
 #  12. 夾取範圍：夾爪偏 9 cm 也夾得起來
 #  13. 手臂推到最左邊 / 最左後角（到不了就停在最遠的地方）放手，都要算分（籃子在桌子左後角）
 #  14. 手臂推到最前面 / 最後面之後還能左右移動（沿著可達範圍的邊界滑動）
-#  15. 一局結束後手臂輪流表演（先跳舞、再寫字、再跳舞；跳舞不碰到禮物）；下一位開始時停下來回原位。專業模式的試跳 / 停止
+#  15. 一局結束後手臂輪流表演（先寫字、再跳舞、再寫字；跳舞不碰到禮物）；下一位開始時停下來回原位。專業模式的試跳 / 停止
 #  16. 手臂寫字（預設 CLAWSMAS）：左右置中、每一筆留下筆跡、不碰到禮物；寫完筆跡慢慢消失，寫到一半換成跳舞也慢慢消失
 #  17. 輕輕握拳（手指只彎 30%，手形判斷成握拳）：照樣夾得住、搬得走，夾爪合到碰到物體，手臂不會被推走
 #  18. 「準備好了」（教學結束）：手臂回到初始關節角度、視角回到初始視角
@@ -254,9 +254,17 @@ step(60)
 check("round_ends_when_time_is_up", gm["state"] == "finished" and (gm["result"] or {}).get("reason") == "time",
       f"狀態 {gm['state']} 結果 {gm['result']}")
 
-# 15. 一局結束（結果畫面：手勢端沒握離合）輪流表演：先跳舞，跳完一輪換寫字，寫完再跳；下一位開始時停下來、回原位、姿態還原
+# 15. 一局結束（結果畫面：手勢端沒握離合）輪流表演：先寫字，寫完換跳舞，跳完一輪再寫；下一位開始時停下來、回原位、姿態還原
 rot0 = my["target_rot"].copy()
 obj0 = [pose(i) for i in range(len(objs))]
+step(120, clutch=False)
+first = my["dance"]["style"] if my["dance"] is not None else None
+planned = my["dance"] is not None and my["dance"]["plan"] is not None
+d = my["dance"]
+if planned:                                                # 快轉：這一次寫完了（不用真的等 40 秒）-> 換跳舞
+    d["plan_t0"] = d["t"] - d["plan"].total - g["MY_WRITE_PAUSE_SEC"] - 0.1
+step(clutch=False)
+second = my["dance"]["style"] if my["dance"] is not None else None
 trace, grips = [], []
 for k in range(600):                                       # 10 秒
     step(clutch=False)
@@ -270,17 +278,11 @@ check("dance_after_round", my["dance"] is not None and my["dance"]["style"] == "
       and trace[:, 2].min() > TZ + 0.25 and max(grips) > 0.5 and moved < 0.01,
       f"左右 {np.ptp(trace[:, 1]) * 100:.0f} cm 上下 {np.ptp(trace[:, 2]) * 100:.0f} cm 最低離桌 {(trace[:, 2].min() - TZ) * 100:.0f} cm "
       f"拍手 {max(grips):.2f} 禮物移動 {moved * 100:.1f} cm")
-my["dance"]["t"] = g["rules"].DANCE_LOOP_SEC                # 快轉：跳完一輪 -> 換寫字
-step(120, clutch=False)
-second = my["dance"]["style"] if my["dance"] is not None else None
-planned = my["dance"] is not None and my["dance"]["plan"] is not None
-d = my["dance"]
-if planned:                                                # 快轉：這一次寫完了（不用真的等 40 秒）-> 再跳舞
-    d["plan_t0"] = d["t"] - d["plan"].total - g["MY_WRITE_PAUSE_SEC"] - 0.1
+my["dance"]["t"] = g["rules"].DANCE_LOOP_SEC                # 快轉：跳完一輪 -> 再寫字
 step(clutch=False)
 third = my["dance"]["style"] if my["dance"] is not None else None
-check("round_end_dances_then_writes", second == "write" and planned and third == "dance",
-      f"跳完一輪之後 {second}，寫完之後 {third}")
+check("round_end_writes_then_dances", first == "write" and planned and second == "dance" and third == "write",
+      f"一開始 {first}，寫完之後 {second}，跳完一輪之後 {third}")
 send(clutch=False, event="reset_game")
 for _ in range(600):
     step(clutch=False)
@@ -525,8 +527,10 @@ for label, xy in (("far_left", (c[0], WS_MIN[1] - 0.05)), ("far_left_back", (WS_
     step(150)
     move_to((0.55, 0.0, 0.40), timeout=300)
     step(20)
+    _pos, _vel = g["_my_object_states"]()
     check(f"drop_at_{label}_scores", held and my["game"]["score"] == 1,
-          f"夾住 {held} 放手位置 {np.round(reached, 3)} 分數 {my['game']['score']} 物體 {np.round(pose(0), 3)}")
+          f"夾住 {held} 放手位置 {np.round(reached, 3)} 分數 {my['game']['score']} 物體 {np.round(pose(0), 3)} "
+          f"速度 {np.linalg.norm(_vel[0][:3]):.3f} 末端 {np.round(tcp(), 3)} 籃子計時 {my['game']['timers'].get(0)}")
 
 # 14. 手臂推到最前面 / 最後面（靠近底座、低）之後還能左右移動（沿著可達範圍的邊界滑過去，不會卡住）
 send(event="reset_game")

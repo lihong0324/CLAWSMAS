@@ -26,7 +26,7 @@ LOG_DIR = os.path.join(os.environ.get("TEMP", HERE), "clawsmas_logs")
 # 鏡頭預覽 / 環境檢查會在這個程式裡開鏡頭：Media Foundation 不關硬體轉換要等約 9 秒（要在 import cv2 之前）
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 
-CAMERA_CHOICES = ("0  筆電鏡頭", "1  第二台鏡頭", "mouse  滑鼠模擬（不用鏡頭）")
+CAMERA_CHOICES = ("0  筆電鏡頭", "1  第二台鏡頭", "mouse  滑鼠模擬（不用鏡頭）", "gamepad  PS5 手把（不用鏡頭）")
 # Isaac 的輸出很多，紀錄區只顯示這些（完整的在 LOG_DIR）
 ISAAC_KEYWORDS = ("[MY]", "[RESULT]", "[CHECK]", "Traceback", "Error", "error:", "Exception", "[字型]")
 # MediaPipe / TFLite 的底層訊息、Isaac 的 [Warning]：不影響遊戲，只留在完整紀錄裡
@@ -141,6 +141,7 @@ class Launcher:
         self.theme = tk.StringVar(value="christmas")
         self.ratio = tk.IntVar(value=50)
         self.minimize = tk.BooleanVar(value=True)
+        self.eco = tk.BooleanVar(value=os.environ.get("MM_ECO", "").strip().lower() in ("1", "true", "yes", "on"))
         rows = (("鏡頭", ttk.Combobox(cfg, textvariable=self.camera, values=CAMERA_CHOICES, width=28, state="readonly")),
                 ("手部追蹤", ttk.Combobox(cfg, textvariable=self.backend, values=("mediapipe", "yolo", "fusion"),
                                        width=12, state="readonly")),
@@ -159,6 +160,8 @@ class Launcher:
         ttk.Label(ratio_row, text="%").pack(side="left")
         ttk.Checkbutton(cfg, text="開遊戲後自動縮小這個面板", variable=self.minimize).grid(
             row=3, column=0, columnspan=4, sticky="w", **pad)
+        ttk.Checkbutton(cfg, text="Isaac 省電模式（筆電太燙時：每秒 20 張、半解析度、關反射等特效）",
+                        variable=self.eco).grid(row=4, column=0, columnspan=4, sticky="w", **pad)
 
         # 主要按鈕
         main = ttk.LabelFrame(frm, text="遊玩測試", padding=8)
@@ -282,6 +285,8 @@ class Launcher:
         cmd = ["cmd", "/c", python_bat, os.path.join(HERE, "launch_mm_gripper.py"), "--scene-theme", self.theme.get()]
         if split:
             cmd += ["--dashboard", "--window-geometry", geometry]
+        if self.eco.get():
+            cmd.append("--eco")
         return self._spawn("Isaac", cmd, ROOT, self._env(isaac=True), ISAAC_KEYWORDS)
 
     def start_gesture(self, split, geometry=None):

@@ -191,6 +191,7 @@ MY_GOAL_LEAVE_SEC = 0.5       # 放進籃子的物體被拿出來多久就不算
 MY_GAME_DURATION = 120.0      # 一局幾秒（2 分鐘）（手勢端按空白鍵開始；全部放進籃子會提早結束）
 # 籃子內側正上方不管多高都算（3 個疊起來，第三個也算）；牆外都不算，掉下桌子的會被放回桌上
 MY_REST_SPEED = 0.05          # 小於這個速度 (m/s) 算靜止
+MY_STILL_SEC = 0.3            # 或者：位置 0.3 秒內沒動超過 3 mm 也算靜止（卡在籃子裡抖動、速度一直報很大時）
 MY_HELD_LIFT = 0.02           # 物體離桌面超過這麼高、又在 TCP 附近 = 夾著
 MY_HELD_DIST = 0.18
 # 一局結束（結果畫面、等下一位按重新開始）時手臂跳舞：舞步見 game_rules.dance_pose。
@@ -198,7 +199,7 @@ MY_HELD_DIST = 0.18
 # 下一位開始（reset_game / start_game）時回原位；手勢端握著離合、按回原位時也先停。
 # 專業模式的「手臂跳舞」頁可以直接試跳 / 試寫（dance_start / write_start / dance_stop 事件，MY_DANCE = False 時也能試）
 MY_DANCE = True
-MY_DANCE_STYLE = 2.0          # 一局結束時表演什麼：0 = 跳舞、1 = 寫字、2 = 輪流：先跳舞再寫字（專業模式「結束時表演」可以改）
+MY_DANCE_STYLE = 2.0          # 一局結束時表演什麼：0 = 跳舞、1 = 寫字、2 = 輪流：先寫字再跳舞（專業模式「結束時表演」可以改）
 MY_DANCE_CENTER = np.array([0.50, 0.08, _TABLE_Z + 0.30])
 MY_DANCE_RAMP_SEC = 2.5       # 從停住的地方接到舞步的時間：前一半先往上抬，再水平移過去（壓低在禮物旁邊時不會掃到）
 # 寫字（arm_writing.py）：在桌子上方、面向鏡頭的垂直平面上寫 MY_WRITE_TEXTS 的其中一個，夾爪走過的地方留下發光的筆跡，
@@ -1053,7 +1054,8 @@ def _my_game_step(dt, tcp):
         lifted = p[2] - (_TABLE_Z + o["size"][2] / 2) > MY_HELD_LIFT
         if lifted and np.linalg.norm(p - tcp) < MY_HELD_DIST:
             held = o["name"]
-        resting = np.linalg.norm(v[:3]) < MY_REST_SPEED
+        resting = (rules.still_time(g.setdefault("still", {}), i, p, dt) >= MY_STILL_SEC   # 先更新，不要被 or 短路掉
+                   or np.linalg.norm(v[:3]) < MY_REST_SPEED)
         # 放進籃子、停下來、而且已經鬆手 -> 得分（籃子裡斜靠著牆 / 疊在別的物體上也算，不用平放）。
         # 放進去的留在籃子裡、不重置；被夾出籃子才扣回來。一局結束後分數凍結
         attached = my["attached"] is not None and my["attached"][0] == i
@@ -1397,12 +1399,12 @@ def _my_recover_from_nan():
 
 def _my_round_style(d):
     """一局結束後表演哪一種：MY_DANCE_STYLE 0 = 跳舞、1 = 寫字、2 = 輪流。
-    輪流：同一段結果畫面裡先跳一輪舞，再寫一次字（寫完、筆跡消失、停一下），再跳…"""
+    輪流：同一段結果畫面裡先寫一次字（寫完、筆跡消失、停一下），再跳一輪舞，再寫…"""
     k = int(round(MY_DANCE_STYLE))
     if k != 2:
         return "write" if k == 1 else "dance"
     if d is None:
-        return "dance"
+        return "write"
     if d["style"] == "dance" and d["t"] >= rules.DANCE_LOOP_SEC:
         return "write"
     if d["style"] == "write" and d["plan"] is not None and d["t"] - d["plan_t0"] > d["plan"].total + MY_WRITE_PAUSE_SEC:

@@ -5,6 +5,7 @@ rem   python\mm_gripper\run_mm_gripper.bat              first webcam (device 0)
 rem   python\mm_gripper\run_mm_gripper.bat 1            another webcam (device 1)
 rem   python\mm_gripper\run_mm_gripper.bat 192.168.1.23 DroidCam over Wi-Fi
 rem   python\mm_gripper\run_mm_gripper.bat mouse        no camera: simulate hands with the mouse
+rem   python\mm_gripper\run_mm_gripper.bat gamepad      no camera: PS5 controller (see gamepad.py)
 rem
 rem Environment variables (optional):
 rem   ISAAC_SIM_DIR  Isaac Sim folder        (default C:\isaac-sim-5.1)

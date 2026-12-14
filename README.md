@@ -79,6 +79,22 @@ python -m pytest tests -q                          # 全部通過 = 環境正常
 - **手機 DroidCam，虛擬攝影機**：開電腦上的 `droidcam` 客戶端連上手機，`ls /dev/video*` 找到裝置後用
   `/dev/videoN`。沒有 `/dev/video*` 代表 `v4l2loopback-dc` 模組沒載入：`sudo modprobe v4l2loopback-dc`。
 - **沒有相機**：用 `mouse` 以滑鼠模擬雙手，可以先確認 Isaac Sim 端與 UDP 連線。
+- **PS5 手把**（手勢不好操控的人用）：用 `gamepad`，USB 或藍牙接上就好，不用相機、不用校正和教學。
+
+  | 手把 | 動作 |
+  |---|---|
+  | 右搖桿 | 手臂 前後左右（推多少走多快） |
+  | R2 / L2 | 手臂 上 / 下 |
+  | ✕ / ○ | 夾爪 合 / 開 |
+  | 左搖桿 | 視角：左右 = 環繞、上下 = 放大縮小 |
+  | OPTIONS | 同空白鍵：開始 / 換下一位 / 暫停 |
+  | △ / □ | 手臂回原位 / 視角回預設 |
+
+  PS4、Xbox 手把也可以（按鍵位置一樣）。需要 `pygame`（已在 requirements.txt）。
+
+  **遊戲中隨時切換手勢 / 手把**：用相機開遊戲（例如 `usb`、`0`），按鍵盤 **J** 或手把的 **CREATE** 鍵切換。
+  換成手把時手臂停在原地、夾著的禮物不會掉，也不跑手部辨識（比較省 CPU）；換回手勢時右手、左手要先放回圓圈。
+  用 `gamepad` 開（沒有相機）就只能用手把。
 
 相機建議固定在螢幕上方，畫面要拍得到雙手舉到胸前的範圍；光線充足、背景不要太雜。
 預設的手機 IP 寫在各資料夾 `camera_source.py` 的 `DEFAULT_SOURCE`，手機 IP 變了改那裡，或啟動時直接帶 IP。
@@ -114,6 +130,9 @@ Isaac Sim / conda 不在預設位置的話，設 `ISAAC_SIM_DIR` / `MM_PYTHON`�
 - 雙螢幕要交換（Isaac 放外接螢幕）：`setx MM_SIM_MONITOR secondary`、`setx MM_CAMERA_MONITOR primary`，
   `run_mm_dual_screen.bat` 會直接讀這兩個設定，不用重開 VS Code。
 - Isaac 每秒最多畫 30 張（筆電顯卡不會一直滿載）：`MM_ISAAC_FPS=60` 改成 60，`0` = 不限。所有平台都套用。
+- **省電模式**（筆電太燙時）：測試面板勾「Isaac 省電模式」，或 `set MM_ECO=1` 後再跑 `.bat`（Linux：`MM_ECO=1 ./run_mm_gripper.sh ...`，
+  或 `launch_mm_gripper.py --eco`）。每秒 20 張、Viewport 半解析度、關掉反射 / 半透明 / 環境光遮蔽 / 間接光；
+  物理、夾取、計分都不變，只是畫面比較糊。設定在 `python/isaac_eco.py`。
 - B 鍵 = 雙手回預設位置：左右手都要放回自己的圓圈才重新生效（左右手認錯時也用它），手臂不動；H 才是手臂回原位。
 
 ## 快速開始

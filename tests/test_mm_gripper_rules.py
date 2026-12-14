@@ -453,7 +453,7 @@ def test_dance_style_param_lives_on_the_dance_page():
     params = [r[0] for r in t.rows(cfg, telem)]
     dance = t.rows(cfg, telem, page="dance")
     assert "dance_style" not in params and [r[0] for r in dance] == ["dance_style", "write_text"]
-    assert dance[0][2] == "輪流（先跳舞、再寫字）"
+    assert dance[0][2] == "輪流（先寫字、再跳舞）"
     assert t.adjust("dance_style", 1, cfg, telem=telem) == 0.0                     # 選項循環：輪流 -> 跳舞
     assert t.isaac_params()["dance_style"] == 0.0
 
@@ -462,3 +462,18 @@ def test_dance_view_for_writing():
     v = tuning.dance_view({"dance": {"t": 4.0, "test": True, "style": "write", "text": "Miis Lab", "letter": 2,
                                      "done": False, "progress": 0.3}})
     assert v["style"] == "write" and v["letter"] == 2 and v["text"] == "Miis Lab" and v["move"] is None
+
+
+def test_still_time_counts_an_object_that_stays_put_even_if_physics_reports_speed():
+    still = {}
+    p = np.array([0.423, -0.406, 0.158])
+    t = 0.0
+    for _ in range(20):                                    # 位置只抖 1 mm：照樣累加
+        t = rules.still_time(still, 0, p + np.array([0.001, 0.0, 0.0]) * (_ % 2), 1 / 60)
+    assert t >= 0.3
+    assert rules.still_time(still, 0, p + np.array([0.0, 0.01, 0.0]), 1 / 60) == 0.0   # 真的動了：重新計時
+    assert rules.still_time(still, 1, p, 1 / 60) == 0.0    # 每個物體分開算
+
+
+def test_new_game_starts_with_no_still_timers():
+    assert rules.new_game()["still"] == {}

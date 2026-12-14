@@ -4,6 +4,7 @@
 #   ~/isaacsim6.0.1/python.sh python/mm_gripper/launch_mm_gripper.py
 #   ~/isaacsim6.0.1/python.sh python/mm_gripper/launch_mm_gripper.py --headless     # 不開視窗（測試 / 遠端用）
 #   ~/isaacsim6.0.1/python.sh python/mm_gripper/launch_mm_gripper.py --game-view    # 只顯示遊玩畫面（隱藏選單 / 面板）
+#   ~/isaacsim6.0.1/python.sh python/mm_gripper/launch_mm_gripper.py --eco          # 省電模式（筆電太燙時；或 MM_ECO=1，見 isaac_eco.py）
 #       執行中按 F7 = 隱藏 / 顯示介面、F11 = 全螢幕（Isaac Sim 內建，不加 --game-view 也能用）
 #
 # 開啟 mm_demo.usd -> exec mm_gripper_setup.py -> exec mm_gripper_isaac_control.py（共用同一個 global 空間，
@@ -22,17 +23,23 @@ display_parser = argparse.ArgumentParser(add_help=False)
 display_parser.add_argument("--window-geometry", type=parse_geometry)
 display_parser.add_argument("--fullscreen", action="store_true")
 display_parser.add_argument("--dashboard", action="store_true")
-display_parser.add_argument("--max-fps", type=float, default=float(os.environ.get("MM_ISAAC_FPS", "30")),
-                            help="Isaac 每秒最多畫幾張（預設 30，環境變數 MM_ISAAC_FPS；0 = 不限）")
+display_parser.add_argument("--max-fps", type=float, default=None,
+                            help="Isaac 每秒最多畫幾張（預設 30、省電模式 20，環境變數 MM_ISAAC_FPS；0 = 不限）")
 display_parser.add_argument("--scene-theme", choices=("christmas", "classic"),
                             default=os.environ.get("MM_SCENE_THEME", "christmas"))
 display_args, _ = display_parser.parse_known_args()
 
-from isaacsim import SimulationApp
-
 MM_DIR = os.path.dirname(os.path.abspath(__file__))              # python/mm_gripper/
 PY_DIR = os.path.dirname(MM_DIR)                                 # python/
 sys.path.insert(0, PY_DIR)
+from isaac_eco import ECO_MAX_FPS, ECO_RESOLUTION_SCALE, apply_eco_render, eco_requested  # noqa: E402
+
+ECO = eco_requested(sys.argv, os.environ)
+if display_args.max_fps is None:           # 指令列 > MM_ISAAC_FPS > 省電模式 20 / 一般 30
+    display_args.max_fps = float(os.environ.get("MM_ISAAC_FPS") or (ECO_MAX_FPS if ECO else 30))
+
+from isaacsim import SimulationApp
+
 from isaac_cjk_font import chinese_font_args  # noqa: E402  面板中文字型（python.sh 啟動時預設沒有）
 
 # python.sh 的 app 預設沒載入 Script Editor（Full 版才有），手動啟用，Window 選單才找得到
@@ -106,11 +113,19 @@ if GAME_VIEW and not HEADLESS:
     if not display_args.dashboard:
         print("[MY] 只顯示遊玩畫面：F7 = 顯示 / 隱藏介面，F11 = 全螢幕")
 
+if ECO:
+    # 儀表板每次調整大小都會重設成 MY_RENDER_SCALE（控制腳本裡是 0.8）：省電模式要蓋掉它，不然雙螢幕又變回 0.8
+    shared_globals["MY_RENDER_SCALE"] = ECO_RESOLUTION_SCALE
+
 dashboard = None
 if display_args.dashboard and not HEADLESS:
     from isaac_dashboard import IsaacDashboard
     dashboard = IsaacDashboard(shared_globals)
     print("[MY] 螢幕 1：即時夾爪場景、分數與任務資訊；F11 = 全螢幕")
+
+if ECO and not HEADLESS:
+    n = apply_eco_render()
+    print(f"[MY] 省電模式：{n} 個 Viewport 解析度 ×0.5、關掉反射 / 半透明 / 環境光遮蔽 / 間接光")
 
 stepper = RealtimeStepper(shared_globals.get("world"), max_fps=display_args.max_fps)   # 模擬跟上真實時間、限制每秒張數（見 isaac_realtime.py）
 print(f"[MY] Isaac 每秒最多畫 {display_args.max_fps:g} 張" if display_args.max_fps else "[MY] Isaac 每秒張數不限")
