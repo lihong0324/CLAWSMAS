@@ -25,6 +25,9 @@ import socket
 import sys
 import time
 
+import os as _os
+# Windows：OpenCV 用 Media Foundation 開鏡頭預設要等約 9 秒，關掉硬體轉換剩不到 1 秒（要在 import cv2 之前設）
+_os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 import cv2
 import numpy as np
 
@@ -239,6 +242,33 @@ def _windows_dpi_aware():
         ctypes.windll.user32.SetProcessDPIAware()
 
 
+def letterbox(img, width, height):
+    """在圖的上下（或左右）補邊，讓比例等於 width:height：全螢幕時 OpenCV 會把圖拉滿螢幕，
+    先補成螢幕的比例就不會變形。回傳 (新圖, 左邊補了幾點, 上面補了幾點)"""
+    h, w = img.shape[:2]
+    if abs(w * height - h * width) <= max(width, height):     # 比例已經一樣
+        return img, 0, 0
+    if w * height > h * width:                                # 圖比螢幕寬：上下補
+        new_h = round(w * height / width)
+        top = (new_h - h) // 2
+        return cv2.copyMakeBorder(img, top, new_h - h - top, 0, 0, cv2.BORDER_CONSTANT,
+                                  value=img[0, 0].tolist()), 0, top
+    new_w = round(h * width / height)
+    left = (new_w - w) // 2
+    return cv2.copyMakeBorder(img, 0, 0, left, new_w - w - left, cv2.BORDER_CONSTANT,
+                              value=img[0, 0].tolist()), left, 0
+
+
+def _fullscreen_size(args):
+    """全螢幕的大小：有 --window-geometry 就是那個螢幕；Windows 沒指定時用主螢幕"""
+    if args.window_geometry is not None:
+        return args.window_geometry.width, args.window_geometry.height
+    if sys.platform == "win32":
+        import ctypes
+        return ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
+    return None
+
+
 def main():
     _windows_dpi_aware()
     args = parse_args()
@@ -290,7 +320,10 @@ def main():
 
     clicks = []                 # 滑鼠點到的 HUD 按鈕（下一圈處理）
 
+    pad = [0, 0]                            # 全螢幕補邊的偏移：滑鼠座標要扣掉才對得到 HUD
+
     def on_mouse(event, x, y, flags, param):
+        x, y = x - pad[0], y - pad[1]
         if event == cv2.EVENT_LBUTTONDOWN:
             action = hud.hit(x, y)
             if action is not None:
@@ -600,6 +633,11 @@ def main():
                             cv2.moveWindow(WINDOW, g.x, g.y)
                         else:
                             cv2.resizeWindow(WINDOW, int(args.height * shown.shape[1] / shown.shape[0]), args.height)
+                screen = _fullscreen_size(args) if fullscreen else None
+                if screen is not None:
+                    shown, pad[0], pad[1] = letterbox(shown, *screen)
+                else:
+                    pad[0] = pad[1] = 0
                 cv2.imshow(WINDOW, shown)
                 if not display_configured:
                     # 先建立原生視窗並移到目標螢幕，再全螢幕，避免被放到主螢幕。
@@ -630,6 +668,9 @@ def main():
             elif key == ord("h"):
                 link.fire(proto.EVENT_HOME)
                 mapper.home()
+            elif key == ord("b"):
+                mapper.recenter_hands()
+                print("[狀態] 雙手回預設位置：右手放回右邊圓圈、左手放回左邊圓圈才重新生效")
             elif key == ord("r"):
                 if stage == "play":
                     start_game()                    # 同一位玩家重玩這一局

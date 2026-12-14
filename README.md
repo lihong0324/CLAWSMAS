@@ -91,6 +91,12 @@ python\mm_gripper\run_mm_dual_screen.bat usb      # 接外接螢幕後：螢幕 
 
 Isaac Sim / conda 不在預設位置的話，設 `ISAAC_SIM_DIR` / `MM_PYTHON`。中文字型用微軟正黑體，音效用 PowerShell 播放。
 
+- 鏡頭用 Media Foundation 讀（DirectShow 在筆電鏡頭 720p 只有 10 fps）。
+- 雙螢幕要交換（Isaac 放外接螢幕）：`setx MM_SIM_MONITOR secondary`、`setx MM_CAMERA_MONITOR primary`，
+  `run_mm_dual_screen.bat` 會直接讀這兩個設定，不用重開 VS Code。
+- Isaac 每秒最多畫 30 張（筆電顯卡不會一直滿載）：`MM_ISAAC_FPS=60` 改成 60，`0` = 不限。所有平台都套用。
+- B 鍵 = 雙手回預設位置：左右手都要放回自己的圓圈才重新生效（左右手認錯時也用它），手臂不動；H 才是手臂回原位。
+
 ## 快速開始
 
 ### 手勢遙控互動遊戲 (mm_class)

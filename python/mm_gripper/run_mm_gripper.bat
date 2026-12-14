@@ -30,7 +30,7 @@ if not exist "%ISAAC_SIM_DIR%\python.bat" (
 )
 
 rem Isaac Sim's python must not run inside a conda env: clear conda variables for the Isaac window
-start "Isaac Sim (CLAWSMAS)" cmd /c "set CONDA_PREFIX=& set CONDA_DEFAULT_ENV=& set CONDA_SHLVL=& set PYTHONPATH=& set PYTHONHOME=& "%ISAAC_SIM_DIR%\python.bat" "%HERE%launch_mm_gripper.py" %ISAAC_ARGS%"
+start "Isaac Sim (CLAWSMAS)" /min cmd /c "set CONDA_PREFIX=& set CONDA_DEFAULT_ENV=& set CONDA_SHLVL=& set PYTHONPATH=& set PYTHONHOME=& "%ISAAC_SIM_DIR%\python.bat" "%HERE%launch_mm_gripper.py" %ISAAC_ARGS%"
 
 echo Isaac Sim is starting in another window; the gesture side waits until Isaac responds...
 cd /d "%HERE%"

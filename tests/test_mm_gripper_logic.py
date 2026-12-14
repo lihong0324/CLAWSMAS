@@ -358,6 +358,25 @@ def test_home_key_needs_home_zone():
     assert out.clutch and out.clutch_id == cid + 1
 
 
+
+def test_recenter_hands_needs_both_hands_back_in_their_circles():
+    m, c = gl.GestureMapper(gl.MapperConfig(clutch_mode="one_hand")), Clock()
+    home_r, _ = m.home_px("right", W, H)
+    home_l, _ = m.home_px("left", W, H)
+    away_r = (home_r[0] + 90, home_r[1] + 120)                              # 圓圈外，但還在自己那半邊
+    away_l = (home_l[0] - 90, home_l[1] + 120)
+    out = c.run(m, [right(center=tuple(home_r)), left_point(center=tuple(home_l))], 30)
+    assert m.right.ready and m.left.ready and out.clutch
+    cid = out.clutch_id
+    m.recenter_hands()
+    assert not m.right.ready and not m.left.ready and m.left.mode == gl.LEFT_IDLE
+    out = c.run(m, [right(center=away_r), left_point(center=away_l)], 30)   # 手不在圓圈裡：都不生效
+    assert not out.clutch and not m.right.ready and not m.left.ready and m.left.mode == gl.LEFT_IDLE
+    out = c.run(m, [right(center=tuple(home_r)), left_point(center=tuple(home_l))], 30)
+    assert out.clutch and out.clutch_id == cid + 1 and m.right.ready and m.left.ready
+    assert m.left.mode == gl.LEFT_CAMERA
+
+
 # ------------------------------------------------------------
 # 校正
 # ------------------------------------------------------------

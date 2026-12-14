@@ -54,3 +54,16 @@ class ChineseFontTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GlyphCoverageTests(unittest.TestCase):
+    def test_every_chinese_string_in_the_code_has_a_glyph(self):
+        """Isaac 面板只載入 isaac_cjk_chars.txt 裡的字：程式裡用到的字少一個就會顯示成 ?"""
+        import ast
+        glyphs = set((ROOT / "python/data/isaac_cjk_chars.txt").read_text(encoding="utf-8"))
+        used = set()
+        for path in (ROOT / "python").rglob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    used |= {c for c in node.value if ord(c) > 127 and c != "\ufe0f"}
+        self.assertEqual("".join(sorted(used - glyphs)), "", "把這些字加進 python/data/isaac_cjk_chars.txt")
