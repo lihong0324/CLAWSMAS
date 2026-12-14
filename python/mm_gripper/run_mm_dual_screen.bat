@@ -23,6 +23,9 @@ if "%LIST%"=="1" (
     exit /b !errorlevel!
 )
 
+rem Settings saved with setx are not seen by terminals opened before (e.g. inside VS Code): read them from the registry.
+if "%MM_SIM_MONITOR%"=="" for /f "tokens=2,*" %%A in ('reg query HKCU\Environment /v MM_SIM_MONITOR 2^>nul ^| find "MM_SIM_MONITOR"') do set "MM_SIM_MONITOR=%%B"
+if "%MM_CAMERA_MONITOR%"=="" for /f "tokens=2,*" %%A in ('reg query HKCU\Environment /v MM_CAMERA_MONITOR 2^>nul ^| find "MM_CAMERA_MONITOR"') do set "MM_CAMERA_MONITOR=%%B"
 if "%MM_SIM_MONITOR%"=="" set "MM_SIM_MONITOR=primary"
 if "%MM_CAMERA_MONITOR%"=="" set "MM_CAMERA_MONITOR=secondary"
 set "LAYOUT_ARGS=--sim-monitor %MM_SIM_MONITOR% --camera-monitor %MM_CAMERA_MONITOR%"

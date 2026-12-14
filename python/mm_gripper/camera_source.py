@@ -27,6 +27,9 @@ from collections import deque
 # 要在第一次開 V4L2 相機之前設定；V4L2 不吃 CAP_PROP_READ_TIMEOUT_MSEC
 os.environ.setdefault("OPENCV_VIDEOIO_V4L_SELECT_TIMEOUT", "2")
 
+import os as _os
+# Windows：OpenCV 用 Media Foundation 開鏡頭預設要等約 9 秒，關掉硬體轉換剩不到 1 秒（要在 import cv2 之前設）
+_os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 import cv2
 import numpy as np
 
@@ -107,8 +110,8 @@ class CameraSource:
 
     def _open(self):
         if isinstance(self.source, int) or str(self.source).startswith("/dev/video"):
-            # Windows 沒有 V4L2：裝置編號改走 DirectShow
-            backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_V4L2
+            # Windows 沒有 V4L2：用 Media Foundation（DirectShow 在筆電鏡頭 720p 只有 10 fps，MSMF 有 30 fps）
+            backend = cv2.CAP_MSMF if sys.platform == "win32" else cv2.CAP_V4L2
             cap = cv2.VideoCapture(self.source, backend)
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)

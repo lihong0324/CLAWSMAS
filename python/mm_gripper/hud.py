@@ -704,9 +704,9 @@ class Hud:
     def _draw_bottom_bar(self, img, info, w, h, s, pro=True):
         y = h - int(18 * s)
         if pro:
-            hint = "空白鍵 暫停　H 回原位　C 視角　R 重來　O 張開　G 鎖夾爪　K 校正　V 錄影　T 教學　P 模式　Q 離開"
+            hint = "空白鍵 暫停　H 回原位　B 雙手回預設　C 視角　R 重來　O 張開　G 鎖夾爪　K 校正　V 錄影　T 教學　P 模式　Q 離開"
         else:
-            hint = "H 回原位　R 重來　O 張開夾爪　T 教學　空白鍵 暫停　P 專業模式　Q 離開"
+            hint = "H 回原位　B 雙手回預設　R 重來　O 張開夾爪　T 教學　空白鍵 暫停　P 專業模式　Q 離開"
         self.text.put(img, hint, (int(16 * s), y), 14 * s, IVORY, "lm")
         telem = info.get("telem")
         if telem and pro:

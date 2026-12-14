@@ -247,11 +247,11 @@ class DashboardHud(Hud):
         stage = info.get("stage")
         space_label = {"ready": "開始遊戲", "result": "下一位玩家"}.get(
             stage, "繼續遊玩" if info.get("paused") else "暫停")
-        shortcuts = (("H", "回原位", "h"), ("R", "重新開始", "r"), ("O", "張開夾爪", "o"),
+        shortcuts = (("H", "回原位", "h"), ("B", "雙手回預設位置", "b"), ("R", "重新開始", "r"), ("O", "張開夾爪", "o"),
                      ("空白鍵", space_label, " "),
                      ("P", "專業模式", "p"), ("Q", "離開", "q"))
         for i, (key_label, label, key) in enumerate(shortcuts):
-            y = 602 + i * 62
+            y = 602 + i * 56
             cv2.rectangle(img, (x, y), (x + 108, y + 42), INK, 2)
             self.text.put(img, key_label, (x + 54, y + 21), 20, anchor="cm", weight="regular")
             self.text.put(img, label, (x + 126, y + 21), 24, anchor="lm")

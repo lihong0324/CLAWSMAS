@@ -23,6 +23,8 @@ ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 ISAAC_SIM_DIR = os.environ.get("ISAAC_SIM_DIR", r"C:\isaac-sim-5.1")
 MM_PYTHON = os.environ.get("MM_PYTHON") or sys.executable
 LOG_DIR = os.path.join(os.environ.get("TEMP", HERE), "clawsmas_logs")
+# 鏡頭預覽 / 環境檢查會在這個程式裡開鏡頭：Media Foundation 不關硬體轉換要等約 9 秒（要在 import cv2 之前）
+os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 
 CAMERA_CHOICES = ("0  筆電鏡頭", "1  第二台鏡頭", "mouse  滑鼠模擬（不用鏡頭）")
 # Isaac 的輸出很多，紀錄區只顯示這些（完整的在 LOG_DIR）

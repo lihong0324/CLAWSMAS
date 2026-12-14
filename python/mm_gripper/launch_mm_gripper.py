@@ -22,6 +22,8 @@ display_parser = argparse.ArgumentParser(add_help=False)
 display_parser.add_argument("--window-geometry", type=parse_geometry)
 display_parser.add_argument("--fullscreen", action="store_true")
 display_parser.add_argument("--dashboard", action="store_true")
+display_parser.add_argument("--max-fps", type=float, default=float(os.environ.get("MM_ISAAC_FPS", "30")),
+                            help="Isaac 每秒最多畫幾張（預設 30，環境變數 MM_ISAAC_FPS；0 = 不限）")
 display_parser.add_argument("--scene-theme", choices=("christmas", "classic"),
                             default=os.environ.get("MM_SCENE_THEME", "christmas"))
 display_args, _ = display_parser.parse_known_args()
@@ -110,7 +112,8 @@ if display_args.dashboard and not HEADLESS:
     dashboard = IsaacDashboard(shared_globals)
     print("[MY] 螢幕 1：即時夾爪場景、分數與任務資訊；F11 = 全螢幕")
 
-stepper = RealtimeStepper(shared_globals.get("world"))     # 模擬跟上真實時間（見 isaac_realtime.py）
+stepper = RealtimeStepper(shared_globals.get("world"), max_fps=display_args.max_fps)   # 模擬跟上真實時間、限制每秒張數（見 isaac_realtime.py）
+print(f"[MY] Isaac 每秒最多畫 {display_args.max_fps:g} 張" if display_args.max_fps else "[MY] Isaac 每秒張數不限")
 resume_if_paused = shared_globals.get("my_resume_if_paused")
 print("\n[MY] Isaac Sim 端就緒，等待手勢程式連線。")
 try:

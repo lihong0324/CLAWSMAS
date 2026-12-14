@@ -746,6 +746,23 @@ class GestureMapper:
         self.clutch_on = False
         self.right.ready, self.right.dwell, self.right.dwell_t0 = False, 0.0, None
 
+    def recenter_hands(self):
+        """雙手回預設位置（B）：左右手都當成剛離開畫面——手臂停在原地，右手 / 左手要各自放回
+        右邊中間 / 左邊中間的圓圈才重新生效。也會重新挑哪一隻是左手、哪一隻是右手（追錯手時用）"""
+        self.clutch_on = False
+        r = self.right
+        self._f_palm.reset()
+        self._f_size.reset()
+        self._pose["right"].reset(POSE_OPEN)
+        r.present, r.landmarks, r.palm_px, r.pos_raw, r.pos_cam = False, None, None, None, None
+        r.ready, r.dwell, r.dwell_t0 = False, 0.0, None
+        lft = self.left
+        self._f_left.reset()
+        self._pose["left"].reset(POSE_OPEN)
+        lft.present, lft.landmarks, lft.palm, lft.mode = False, None, None, LEFT_IDLE
+        lft.ready, lft.dwell, lft.dwell_t0 = False, 0.0, None
+        lft.raw, lft.value, lft.center = np.zeros(2), np.zeros(2), None
+
     def home_px(self, side, w, h):
         """(預設位置的像素座標, 圓圈半徑)"""
         fx, fy = self.cfg.home_right if side == "right" else self.cfg.home_left
