@@ -527,8 +527,10 @@ for label, xy in (("far_left", (c[0], WS_MIN[1] - 0.05)), ("far_left_back", (WS_
     step(150)
     move_to((0.55, 0.0, 0.40), timeout=300)
     step(20)
+    _pos, _vel = g["_my_object_states"]()
     check(f"drop_at_{label}_scores", held and my["game"]["score"] == 1,
-          f"夾住 {held} 放手位置 {np.round(reached, 3)} 分數 {my['game']['score']} 物體 {np.round(pose(0), 3)}")
+          f"夾住 {held} 放手位置 {np.round(reached, 3)} 分數 {my['game']['score']} 物體 {np.round(pose(0), 3)} "
+          f"速度 {np.linalg.norm(_vel[0][:3]):.3f} 末端 {np.round(tcp(), 3)} 籃子計時 {my['game']['timers'].get(0)}")
 
 # 14. 手臂推到最前面 / 最後面（靠近底座、低）之後還能左右移動（沿著可達範圍的邊界滑過去，不會卡住）
 send(event="reset_game")

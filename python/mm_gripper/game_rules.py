@@ -70,9 +70,23 @@ GAME_PRACTICE, GAME_PLAYING, GAME_FINISHED = "practice", "playing", "finished"
 
 
 def new_game(state=GAME_PRACTICE, duration=60.0):
-    """scored = 目前在籃子裡的物體索引（放進去的不會重置，拿出來就不算）；timers = 每個物體目前狀態持續多久"""
+    """scored = 目前在籃子裡的物體索引（放進去的不會重置，拿出來就不算）；timers = 每個物體目前狀態持續多久；
+    still = 每個物體「位置沒變」多久（still_time）"""
     return {"state": state, "duration": float(duration), "elapsed": 0.0, "scored": set(), "timers": {},
-            "result": None}
+            "still": {}, "result": None}
+
+
+def still_time(still, i, p, dt, tol=0.003):
+    """物體 i 的位置連續多久沒有移動超過 tol (m)，回傳秒數。
+    物理引擎回報的速度不一定可靠：物體卡進籃子底 / 牆裡一點點時，位置完全不動，速度卻一直報 0.4 m/s，
+    只看速度的話永遠不算靜止、放進籃子也不得分（headless 實測）。"""
+    p = np.asarray(p, dtype=float)
+    a = still.get(i)
+    if a is None or np.linalg.norm(p - a[0]) > tol:
+        still[i] = (p.copy(), 0.0)
+        return 0.0
+    still[i] = (a[0], a[1] + dt)
+    return still[i][1]
 
 
 def update_basket(game, i, settled_in, inside, dt, settle_sec, leave_sec):

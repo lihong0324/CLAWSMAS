@@ -191,6 +191,7 @@ MY_GOAL_LEAVE_SEC = 0.5       # 放進籃子的物體被拿出來多久就不算
 MY_GAME_DURATION = 120.0      # 一局幾秒（2 分鐘）（手勢端按空白鍵開始；全部放進籃子會提早結束）
 # 籃子內側正上方不管多高都算（3 個疊起來，第三個也算）；牆外都不算，掉下桌子的會被放回桌上
 MY_REST_SPEED = 0.05          # 小於這個速度 (m/s) 算靜止
+MY_STILL_SEC = 0.3            # 或者：位置 0.3 秒內沒動超過 3 mm 也算靜止（卡在籃子裡抖動、速度一直報很大時）
 MY_HELD_LIFT = 0.02           # 物體離桌面超過這麼高、又在 TCP 附近 = 夾著
 MY_HELD_DIST = 0.18
 # 一局結束（結果畫面、等下一位按重新開始）時手臂跳舞：舞步見 game_rules.dance_pose。
@@ -1053,7 +1054,8 @@ def _my_game_step(dt, tcp):
         lifted = p[2] - (_TABLE_Z + o["size"][2] / 2) > MY_HELD_LIFT
         if lifted and np.linalg.norm(p - tcp) < MY_HELD_DIST:
             held = o["name"]
-        resting = np.linalg.norm(v[:3]) < MY_REST_SPEED
+        resting = (rules.still_time(g.setdefault("still", {}), i, p, dt) >= MY_STILL_SEC   # 先更新，不要被 or 短路掉
+                   or np.linalg.norm(v[:3]) < MY_REST_SPEED)
         # 放進籃子、停下來、而且已經鬆手 -> 得分（籃子裡斜靠著牆 / 疊在別的物體上也算，不用平放）。
         # 放進去的留在籃子裡、不重置；被夾出籃子才扣回來。一局結束後分數凍結
         attached = my["attached"] is not None and my["attached"][0] == i
