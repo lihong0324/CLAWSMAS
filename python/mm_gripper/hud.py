@@ -47,6 +47,7 @@ SAND = _hex("#D8C4A2")        # 分數 / 物體
 BASKET = _hex("#9A7148")      # 小地圖上的籃子（跟 Isaac 裡的籃子同色）
 MAUVE = _hex("#B3A1B5")       # 回原位 / 校正
 CLAY = _hex("#C08A84")        # 警告
+BUSY_TEXT = "另一個手勢程式在控制 Isaac：請關掉舊的那個"
 BLUE = _hex("#5AA9E6")        # 左手的預設位置圓圈
 BG = _hex("#3B3836")          # 面板底色
 BTN = _hex("#5C5651")         # 按鈕
@@ -933,6 +934,8 @@ class Hud:
             msg, col = "暫停中　按空白鍵繼續", MAUVE
         elif info.get("camera_error"):
             msg, col = info["camera_error"], CLAY
+        elif info.get("busy"):
+            msg, col = BUSY_TEXT, CLAY
         elif not info.get("isaac_ok"):
             msg, col = "等待 Isaac Sim 端啟動 mm_gripper_isaac_control.py", CLAY
         elif info.get("notice"):

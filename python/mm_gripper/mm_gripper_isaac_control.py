@@ -514,6 +514,7 @@ my = {
     "stage": None,                 # 手勢端的遊戲流程（calib / tutorial / ready / play / result）
     "cmd_t": -1e9, "step_wall": 0.0, "scene_t": 0.0, "cmd_count": 0, "peer": None, "sid": None, "last_event_id": None,
     "homing": False, "enabled": True, "telem_t": 0.0, "space_presses": 0,
+    "owner": {}, "busy_t": {}, "busy_log_t": -1e9,   # 同時只聽一個手勢程式（rules.accept_sender）
     # 夾爪：手勢給的 (t2, t3)，以及目前送出去的關節目標（度，經過速度限制）
     "grip_cmd": {j: np.zeros(2) for j in MY_JAW_JOINTS},
     "grasp_cmd": None,             # 手勢端送的 grasp（手握多緊，不套夾爪曲線）；None = 舊版手勢端，用 grip_cmd 判斷
@@ -1169,9 +1170,23 @@ def _my_poll_udp():
             continue
         if not isinstance(msg, dict) or msg.get("type") != "cmd":
             continue
-        if msg.get("sid") != my["sid"]:
+        ok, changed = rules.accept_sender(my["owner"], msg.get("sid"), time.monotonic())
+        if not ok:                                  # 另一個手勢程式（之前開的沒關）：不聽它的，跟它說一聲
+            now_ = time.monotonic()
+            if now_ - my["busy_t"].get(addr, -1e9) >= 0.5:
+                my["busy_t"][addr] = now_
+                try:
+                    _my_sock.sendto(b'{"type":"busy"}', addr)
+                except OSError:
+                    pass
+                if now_ - my["busy_log_t"] >= 5.0:
+                    my["busy_log_t"] = now_
+                    print(f"[MY] 有兩個手勢程式同時在送指令：只聽最新開的那個，忽略 {addr}（請關掉舊的）")
+            continue
+        if changed or msg.get("sid") != my["sid"]:
             my["sid"], my["last_event_id"] = msg.get("sid"), msg.get("event_id")
             my["clutch_id"] = None                  # 手勢程式重開：離合重新開始
+            my["busy_t"].clear()
         my["peer"], my["cmd_t"] = addr, time.monotonic()
         my["cmd_count"] += 1
         c = my["cmd"]

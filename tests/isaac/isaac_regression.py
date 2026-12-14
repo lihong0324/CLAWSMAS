@@ -586,6 +586,38 @@ step(3, clutch=False)
 check("tutorial_reaches_isaac", shown == tut and ready == "ready" and my["tutorial"] is None and my["stage"] is None,
       f"收到 {shown}、{ready} 之後 {my['tutorial']}、{my['stage']}")
 
+# 20. 兩個手勢程式同時開著（之前開的沒關）：舊的停在「準備好了」、新的在校正。只聽新的：
+#     「準備好了！」卡片不會一閃一閃，Isaac 視窗的空白鍵也只轉給新的；舊的收到 busy
+def send_as(s, sid, stage):
+    seq[0] += 1
+    s.sendto(json.dumps({"type": "cmd", "seq": seq[0], "t": time.time(), "sid": sid, "clutch": False, "clutch_id": 0,
+                         "hand": [0, 0, 0], "grip": None, "cam_orbit": 0, "cam_zoom": 0, "paused": True,
+                         "event": None, "event_id": 0, "stage": stage}).encode(), ("127.0.0.1", PORT))
+
+
+old_sock, new_sock = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+old_sock.setblocking(False)
+for _ in range(10):
+    send_as(old_sock, 501, "ready")
+    app.update()
+stages = []
+for _ in range(120):
+    send_as(old_sock, 501, "ready")
+    send_as(new_sock, 502, "calib")
+    app.update()
+    stages.append(my["stage"])
+busy = 0
+while True:
+    try:
+        data = old_sock.recv(65535)
+    except (BlockingIOError, OSError):
+        break
+    busy += json.loads(data).get("type") == "busy"
+check("two_gesture_programs_newest_wins", set(stages) == {"calib"} and busy > 0,
+      f"stage {sorted(set(map(str, stages)))} 舊程式收到 busy {busy} 次")
+old_sock.close()
+new_sock.close()
+
 # 5. NaN
 check("no_nan", my.get("nan_count", 0) == 0, f"NaN {my.get('nan_count', 0)} 次")
 
