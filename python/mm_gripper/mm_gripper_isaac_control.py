@@ -225,8 +225,13 @@ MY_SPAWN_MAX = np.array([0.62, 0.32])
 
 MY_SHOW_TARGET_MARKER = False  # 目標點小球（夾爪中間那顆）：小朋友版不顯示
 MY_SHOW_DROP_RING = True       # 夾爪正下方的落點圓圈：灰 = 還不能夾、綠 = 物體在夾爪範圍內，握拳就能夾
+MY_RING_RADIUS = 0.065       # 落點圓圈半徑 (m)；原本 0.045，平視時太小看不清楚
 MY_RING_COLOR_IDLE = (0.55, 0.53, 0.50)
 MY_RING_COLOR_READY = (0.45, 0.80, 0.45)
+# 落點圓圈自己發光（自發光 = 顏色 × 倍數），亮一點才不會被桌面的陰影吃掉。
+# 還不能夾的時候淡淡的暖白光，可以夾的時候綠光亮一點
+MY_RING_GLOW_IDLE = (0.95, 0.90, 0.80, 0.6)     # (R, G, B, 發光倍數)
+MY_RING_GLOW_READY = (0.45, 0.95, 0.45, 3.5)
 # 物體外框：夾爪對準（可以夾，落點圓圈變綠）的物體 = 綠框、夾著的物體 = 琥珀色框（RGBA）。
 # 白框試過：夾爪是白色、畫面偏亮，headless 截圖幾乎看不到
 # 外框粗細是 Isaac 的全域設定 /persistent/app/viewport/outline/width（預設 2 像素；會存進 Isaac 的使用者設定，
@@ -570,19 +575,34 @@ def _my_build_markers():
             curves.CreateDisplayColorAttr(Vt.Vec3fArray([Gf.Vec3f(0.580, 0.663, 0.722)]))
         else:
             UsdGeom.Imageable(curves.GetPrim()).MakeInvisible()
-        ring = UsdGeom.Cylinder.Define(_my_stage, f"{MY_MARKER_ROOT}/drop_ring")
-        ring.CreateRadiusAttr(0.045)
-        ring.CreateHeightAttr(0.002)
-        ring.CreateAxisAttr(UsdGeom.Tokens.z)
+        # 平的圓盤（64 邊形，Cylinder 在 RTX 裡邊太少、看得出多邊形）
+        ring = UsdGeom.Mesh.Define(_my_stage, f"{MY_MARKER_ROOT}/drop_ring")
+        seg = 64
+        ang = np.linspace(0.0, 2.0 * np.pi, seg, endpoint=False)
+        ring.CreatePointsAttr(Vt.Vec3fArray([Gf.Vec3f(0, 0, 0)] + [
+            Gf.Vec3f(float(MY_RING_RADIUS * np.cos(a)), float(MY_RING_RADIUS * np.sin(a)), 0.0) for a in ang]))
+        ring.CreateFaceVertexCountsAttr(Vt.IntArray([3] * seg))
+        ring.CreateFaceVertexIndicesAttr(Vt.IntArray([i for k in range(seg) for i in (0, 1 + k, 1 + (k + 1) % seg)]))
+        ring.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+        ring.CreateDoubleSidedAttr(True)
         ring.CreateDisplayColorAttr(Vt.Vec3fArray([Gf.Vec3f(*MY_RING_COLOR_IDLE)]))
         ring.CreateDisplayOpacityAttr(Vt.FloatArray([0.9]))
         UsdGeom.XformCommonAPI(ring.GetPrim()).SetTranslate(Gf.Vec3d(0, 0, -10))
         rimg = UsdGeom.Imageable(ring.GetPrim())
         rimg.MakeVisible() if MY_SHOW_DROP_RING else rimg.MakeInvisible()
-        return (sp.GetPrim() if MY_SHOW_TARGET_MARKER else None), (ring if MY_SHOW_DROP_RING else None)
+        mat = UsdShade.Material.Define(_my_stage, f"{MY_MARKER_ROOT}/drop_ring_mat")
+        shader = UsdShade.Shader.Define(_my_stage, f"{MY_MARKER_ROOT}/drop_ring_mat/Shader")
+        shader.CreateIdAttr("UsdPreviewSurface")
+        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f)
+        shader.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f)
+        shader.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(0.9)
+        mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+        UsdShade.MaterialBindingAPI.Apply(ring.GetPrim()).Bind(mat)
+        return ((sp.GetPrim() if MY_SHOW_TARGET_MARKER else None), (ring if MY_SHOW_DROP_RING else None),
+                (shader if MY_SHOW_DROP_RING else None))
 
 
-_my_target_prim, _my_ring = _my_build_markers()
+_my_target_prim, _my_ring, _my_ring_shader = _my_build_markers()
 
 
 def _my_build_trail():
@@ -679,9 +699,12 @@ def _my_update_ring(tcp):
     ready = my["grab_ready"] is not None or my["attached"] is not None
     if ready != _my_ring_ready:
         _my_ring_ready = ready
+        *glow, k = MY_RING_GLOW_READY if ready else MY_RING_GLOW_IDLE
         with Usd.EditContext(_my_stage, _my_stage.GetSessionLayer()):
             _my_ring.GetDisplayColorAttr().Set(
                 Vt.Vec3fArray([Gf.Vec3f(*(MY_RING_COLOR_READY if ready else MY_RING_COLOR_IDLE))]))
+            _my_ring_shader.GetInput("diffuseColor").Set(Gf.Vec3f(*glow))
+            _my_ring_shader.GetInput("emissiveColor").Set(Gf.Vec3f(*(k * c for c in glow)))
 
 
 # ------------------------------------------------------------
