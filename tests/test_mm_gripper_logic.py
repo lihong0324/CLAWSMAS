@@ -1247,3 +1247,54 @@ def test_fist_pose_counts_as_grasp_even_if_fingers_read_loose():
     assert out.grip["A"][0] < 0.5
     out = c.run(m, [right()], 20)
     assert out.grasp < 0.2                                                 # 張開：放掉
+
+
+def test_rate_full_speed_fits_inside_the_frame():
+    """坐得近（手掌大）：上下推到底不用把手移出畫面（手指 / 手腕還在畫面裡）；坐得遠：跟原本一樣 10 cm 推到底"""
+    w, h = 1280, 720
+    m = gl.GestureMapper()
+    c = m.cfg
+    for palm_frac, expect_shorter in ((0.30, True), (0.12, False)):     # 手掌長 = 畫面高的 30%（很近）/ 12%（遠）
+        s = palm_frac * h
+        m.right.palm_size = s
+        m.anchor_px = np.array([0.70 * w, 0.50 * h])                     # 起點 = 右邊圓圈中心
+        room = m.rate_room(w, h)
+        m_per_px = c.palm_m / s
+        for sign, edge in ((1, c.rate_edge_top), (-1, c.rate_edge_bottom)):
+            full = room[(1, sign)]
+            palm_y = 0.5 * h - sign * full / m_per_px                    # 推到底時手掌中心在畫面的哪裡
+            assert edge * s - 1 <= palm_y <= h - edge * s + 1, (palm_frac, sign, palm_y)
+            assert m.rate_offset(np.array([0.0, -sign * full, 0.0]), room)[1] == pytest.approx(sign * 1.0)
+            assert (full < c.rate_full_m) == expect_shorter
+        assert room[(1, 1)] >= c.rate_deadzone_m + c.rate_min_span_m - 1e-9
+    m.cfg.rate_fit_frame = False
+    assert m.rate_room(w, h) == {}
+
+
+def _telem(z, tz, limit=False):
+    return {"tcp": [0.5, 0.0, z], "target": [0.5, 0.0, tz], "limit": [False, False, limit],
+            "ws_min": [0.25, -0.45, 0.127], "ws_max": [0.75, 0.45, 0.5], "slow": 1.0, "attached": None}
+
+
+def test_vertical_stuck_monitor_reports_the_reason():
+    mon = gl.VerticalStuckMonitor()
+    msgs = [mon.update(t / 30, True, -0.06, 0.025, -0.1, False, _telem(0.30, 0.33)) for t in range(40)]
+    msg = [m for m in msgs if m]
+    assert len(msg) == 1 and "沒跟上" in msg[0] and "往下" in msg[0], msg            # 目標在下面 3 cm、手臂沒動
+    mon = gl.VerticalStuckMonitor()
+    msg = [m for m in (mon.update(t / 30, True, 0.06, 0.025, 0.0, True, _telem(0.30, 0.30)) for t in range(40)) if m]
+    assert msg and "速度是 0" in msg[0]                                              # 握 / 放的停頓
+    mon = gl.VerticalStuckMonitor()
+    msg = [m for m in (mon.update(t / 30, True, 0.06, 0.025, 0.1, False, _telem(0.30, 0.30, True)) for t in range(40)) if m]
+    assert msg and "邊界" in msg[0]
+    mon = gl.VerticalStuckMonitor()
+    msg = [m for m in (mon.update(t / 30, True, 0.06, 0.025, 0.1, False, _telem(0.499, 0.5)) for t in range(40)) if m]
+    assert msg and "正常" in msg[0]                                                  # 已經到最高
+
+
+def test_vertical_stuck_monitor_quiet_when_arm_moves_or_hand_centered():
+    mon = gl.VerticalStuckMonitor()
+    assert not any(mon.update(t / 30, True, -0.06, 0.025, -0.1, False, _telem(0.30 - t * 0.004, 0.29 - t * 0.004))
+                   for t in range(90))                                                # 手臂一直往下走
+    assert not any(mon.update(t / 30, True, 0.01, 0.025, 0.0, False, _telem(0.30, 0.30)) for t in range(90))   # 死區內
+    assert not any(mon.update(t / 30, False, -0.06, 0.025, 0.0, False, _telem(0.30, 0.30)) for t in range(90))  # 沒握離合

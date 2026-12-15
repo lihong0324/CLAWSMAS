@@ -498,6 +498,14 @@ class MapperConfig:
     rate_deadzone_depth_m: float = 0.04
     rate_full_depth_m: float = 0.16
     rate_expo: float = 1.8          # > 1：剛推出死區時很慢，方便微調
+    # 搖桿推到底的距離不超過畫面裡剩下的空間：起點離畫面上下左右邊（扣掉手指 / 手腕的長度）不到 rate_full_m 時，
+    # 那個方向提早推到底。不然坐得近 / 筆電鏡頭時，要推到底手就出了畫面（手指被切掉、追丟）-> 手臂停住，
+    # 手臂看起來「放不下去 / 拉不起來」。邊界用手掌長度的倍數：上面要留手指、下面要留手腕、左右留手掌寬
+    rate_fit_frame: bool = True
+    rate_edge_top: float = 1.0
+    rate_edge_bottom: float = 0.6
+    rate_edge_side: float = 0.6
+    rate_min_span_m: float = 0.03   # 推到底的距離最少比死區多這麼多（空間再小也要能分快慢）
     simple_close: float = 0.55
     simple_open: float = 0.30
     # 握 / 放時手臂停住：食指 + 中指的彎曲度變化超過每秒 grip_freeze_rate，或手形變成 / 不再是握拳，
@@ -688,6 +696,7 @@ class GestureMapper:
         self.clutch_on = False
         self.clutch_id = 0
         self.anchor = None
+        self.anchor_px = None           # 起點的手掌中心（像素）：算畫面裡還剩多少空間（rate_fit_frame）
         self.grip_locked = False
         self.right_hand = None
         self._virtual = np.zeros(3)     # 搖桿模式：速度積分出來的位移（照位置對應的協定送給 Isaac）
@@ -719,7 +728,7 @@ class GestureMapper:
         self.cfg.gain_depth = float(np.clip(self.cfg.gain_depth * factor, lo, hi))
         if self.clutch_on and self.right.pos_cam is not None:
             self.clutch_id += 1
-            self.anchor = self.hand_pos().copy()
+            self._set_anchor(self.hand_pos())
         return self.cfg.gain_xy, self.cfg.gain_depth
 
     def set_gain(self, gain_xy=None, gain_depth=None):
@@ -735,7 +744,12 @@ class GestureMapper:
         """以手現在的位置當新的起點（換倍率 / 換控制方式時用，手臂不會跳）"""
         if self.clutch_on and self.right.pos_cam is not None:
             self.clutch_id += 1
-            self.anchor = self.hand_pos().copy()
+            self._set_anchor(self.hand_pos())
+
+    def _set_anchor(self, pos):
+        self.anchor = pos.copy()
+        r = self.right
+        self.anchor_px = None if r.palm_px is None else np.array(r.palm_px, dtype=float)
 
     def reset_clutch(self):
         self.clutch_on = False
@@ -970,14 +984,30 @@ class GestureMapper:
             self._freeze_ref = None
         return False
 
-    def rate_offset(self, d):
-        """手相對起點的位移 d（相機座標 m）-> 搖桿量 (右, 上, 前)，每軸 -1~1（已扣死區、套曲線）"""
+    def rate_room(self, w, h):
+        """起點到畫面四邊還剩多少空間（公尺，扣掉手指 / 手腕 / 手掌寬）：{(軸, 正負號): 推到底的距離}。
+        軸 0 = 右(+) / 左(-)，軸 1 = 上(+) / 下(-)。不知道起點 / 手掌大小 = {}（照 rate_full_m）"""
+        c, r = self.cfg, self.right
+        if not c.rate_fit_frame or self.anchor_px is None or not r.palm_size or w <= 0 or h <= 0:
+            return {}
+        m_per_px = c.palm_m / max(float(r.palm_size), 1e-6)         # 跟 hand_position_cam 同一個比例
+        x, y, s = float(self.anchor_px[0]), float(self.anchor_px[1]), float(r.palm_size)
+        room_px = {(0, 1): w - c.rate_edge_side * s - x, (0, -1): x - c.rate_edge_side * s,
+                   (1, 1): y - c.rate_edge_top * s, (1, -1): h - c.rate_edge_bottom * s - y}
+        lo = c.rate_deadzone_m + c.rate_min_span_m
+        return {k: float(np.clip(v * m_per_px, lo, max(c.rate_full_m, lo))) for k, v in room_px.items()}
+
+    def rate_offset(self, d, room=None):
+        """手相對起點的位移 d（相機座標 m）-> 搖桿量 (右, 上, 前)，每軸 -1~1（已扣死區、套曲線）。
+        room = rate_room() 的結果：那個方向推到底的距離（畫面空間不夠時比 rate_full_m 短）"""
         c = self.cfg
+        room = room or {}
         fwd = d[2] if c.depth_invert else -d[2]
         out = np.zeros(3)
         for i, (v, dz, full) in enumerate(((d[0], c.rate_deadzone_m, c.rate_full_m),
                                            (-d[1], c.rate_deadzone_m, c.rate_full_m),
                                            (fwd, c.rate_deadzone_depth_m, max(c.rate_full_depth_m, c.rate_full_m)))):
+            full = room.get((i, 1 if v >= 0 else -1), full)
             m = (abs(v) - dz) / max(full - dz, 1e-6)
             out[i] = math.copysign(min(m, 1.0) ** c.rate_expo, v) if m > 0 else 0.0
         return out
@@ -1008,7 +1038,7 @@ class GestureMapper:
         pos = self.hand_pos()
         if can and (not self.clutch_on or r.jumped):
             self.clutch_id += 1                     # 新的起點：Isaac 端看到新 id 只記錄、不移動
-            self.anchor = pos.copy()
+            self._set_anchor(pos)
         self.clutch_on = can
         self.frozen = frozen and self.clutch_on
 
@@ -1019,7 +1049,8 @@ class GestureMapper:
             # 搖桿：速度積分成位移再送出去（Isaac 端照位置對應的方式跟），新的 clutch_id 從 0 開始
             if self._virtual_id != self.clutch_id:
                 self._virtual_id, self._virtual = self.clutch_id, np.zeros(3)
-            out.arm_vel = np.zeros(3) if self.frozen else self.rate_offset(pos - self.anchor) * c.rate_speed
+            out.arm_vel = np.zeros(3) if self.frozen else \
+                self.rate_offset(pos - self.anchor, self.rate_room(w, h)) * c.rate_speed
             out.arm_rate = True
             self._virtual = self._virtual + out.arm_vel * dt
             out.hand = self._virtual.copy()
@@ -1032,3 +1063,56 @@ class GestureMapper:
         if l.mode == LEFT_CAMERA:
             out.cam_orbit, out.cam_zoom = float(l.value[0]), float(l.value[1])
         return out
+
+
+class VerticalStuckMonitor:
+    """診斷「放不下去 / 拉不起來」：握著離合、手明顯在起點上面 / 下面超過 hold_sec 秒，手臂（Isaac 遙測的 tcp）
+    上下卻沒動，就回傳一行說明卡在哪一段（印在終端機，之後看紀錄就知道原因）：
+      手勢端送出的上下速度是 0（握 / 放的停頓、死區）/ Isaac 說到達邊界 / Isaac 的目標有動但手臂沒跟上 / 目標也沒動"""
+
+    def __init__(self, hold_sec=1.0, min_move_m=0.01, cooldown_sec=5.0):
+        self.hold_sec, self.min_move_m, self.cooldown_sec = hold_sec, min_move_m, cooldown_sec
+        self._since, self._dir, self._z0, self._tz0 = None, 0, None, None
+        self._last_report = -math.inf
+
+    def update(self, t, clutch, up_offset_m, deadzone_m, vz_sent, frozen, telem):
+        """up_offset_m = 手比起點高多少（m，負的 = 低）；vz_sent = 送給 Isaac 的上下速度；telem = Isaac 遙測或 None"""
+        direction = 0
+        if clutch and up_offset_m is not None and abs(up_offset_m) > deadzone_m + 0.01:
+            direction = 1 if up_offset_m > 0 else -1
+        tcp = (telem or {}).get("tcp")
+        target = (telem or {}).get("target")
+        if direction == 0 or tcp is None or target is None:
+            self._since = None
+            return None
+        if self._since is None or direction != self._dir:
+            self._since, self._dir, self._z0, self._tz0 = t, direction, float(tcp[2]), float(target[2])
+            return None
+        if t - self._since < self.hold_sec or t - self._last_report < self.cooldown_sec:
+            return None
+        moved = (float(tcp[2]) - self._z0) * direction
+        if moved >= self.min_move_m:
+            self._since, self._z0, self._tz0 = t, float(tcp[2]), float(target[2])   # 有在動：重新起算
+            return None
+        self._last_report = t
+        self._since = None
+        word = "往上" if direction > 0 else "往下"
+        ws_min, ws_max = (telem.get("ws_min") or [None] * 3), (telem.get("ws_max") or [None] * 3)
+        at_edge = (direction > 0 and ws_max[2] is not None and float(target[2]) >= ws_max[2] - 0.003) or \
+                  (direction < 0 and ws_min[2] is not None and float(target[2]) <= ws_min[2] + 0.003)
+        limit = bool((telem.get("limit") or [False] * 3)[2])
+        lag = float(target[2]) - float(tcp[2])
+        detail = (f"手比起點{'高' if direction > 0 else '低'} {abs(up_offset_m) * 100:.0f} cm，送出上下速度 {vz_sent:+.3f} m/s，"
+                  f"手臂高度 {float(tcp[2]):.3f} m、目標 {float(target[2]):.3f} m、"
+                  f"減速 {telem.get('slow', 1.0)}、夾著 {telem.get('attached')}")
+        if at_edge:
+            why = "手臂已經到最高 / 最低的位置（正常）"
+        elif frozen or abs(vz_sent) < 1e-4:
+            why = "手勢端送出的上下速度是 0（握 / 放手指時的停頓，或在死區裡）"
+        elif limit:
+            why = "Isaac 判斷到達邊界 / 手臂跟不上，停止推進"
+        elif abs(lag) > 0.015:
+            why = f"Isaac 的目標有動、手臂沒跟上（差 {lag * 100:.1f} cm：可能碰到東西或關節到極限）"
+        else:
+            why = "Isaac 的目標也沒動（速度可能被減速 / 擋掉）"
+        return f"[診斷] 手{word}超過 {self.hold_sec:.0f} 秒，手臂沒動：{why}。{detail}"

@@ -39,7 +39,7 @@ from camera_source import DEFAULT_SOURCE, VideoRecorder
 from sound_fx import GameCues, Sound
 from display_layout import fit_aspect, parse_geometry
 from gesture_logic import (CALIB_PATH, LEFT_CAMERA, LEFT_CLUTCH, Calibration, CalibrationSession, ControlOutput,
-                           GestureMapper, MapperConfig)
+                           GestureMapper, MapperConfig, VerticalStuckMonitor)
 from tuning import MODE_PRO, PAGES, Tuning, dance_view
 from tutorial import Tutorial
 
@@ -471,6 +471,7 @@ def main():
         print("[遊戲] 換下一位玩家")
         first_stage()
 
+    stuck_diag = VerticalStuckMonitor()          # 「放不下去 / 拉不起來」時印出卡在哪一段
     pad_shown, pad_frame = "", None              # 手把模式：目前畫的操作說明是哪一支手把（"" = 還沒畫）
 
     def switch_control():
@@ -582,6 +583,12 @@ def main():
                 elif out.clutch and not prev_clutch:
                     print(f"[離合] 握住 #{out.clutch_id}，手臂開始跟隨右手")
                 prev_clutch = out.clutch
+                if not use_pad and out.arm_rate and mapper.anchor is not None and mapper.hand_pos() is not None:
+                    msg = stuck_diag.update(now, out.clutch, float(mapper.anchor[1] - mapper.hand_pos()[1]),
+                                            cfg.rate_deadzone_m, float(out.arm_vel[1]), mapper.frozen,
+                                            link.telem if link.connected else None)
+                    if msg:
+                        print(msg)
             elif now - last_frame_t > CAMERA_STALE_SEC and out.clutch:
                 print(f"[相機] {now - last_frame_t:.1f} 秒沒有新畫面，放開離合")
                 stalled = True
