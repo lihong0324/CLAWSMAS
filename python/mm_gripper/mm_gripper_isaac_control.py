@@ -241,7 +241,7 @@ MY_MARKER_ROOT = "/World/mm_gripper/markers"
 MY_GAME_CAMERA_PATH = "/World/game"
 MY_ORBIT_CENTER = None                 # None = 桌面中心上方
 MY_ORBIT_AZIM_DEG = float(globals().get("MY_VIEW_AZIM_DEG", 0.0))   # 夾爪方向是照這個視角轉的（mm_gripper_setup.py）
-MY_ORBIT_ELEV_DEG = 8.0                # 接近平視（只稍微往下看）；想看清楚前後可以用左手比食指轉視角
+MY_ORBIT_ELEV_DEG = 10.0               # 接近平視（只稍微往下看）；原本 8°，桌面太扁、前後不好判斷，改 10°
 # 1.8 m、對準桌面上方 27 cm：螢幕 1 上下資訊列（上 90 px、下 114 px）中間看得到整支手臂（含舉到最高、最後面）
 # 和桌子正面的計分禮物盒。原本 1.35 m、17 cm：手臂舉高時手腕被上方資訊列切掉
 MY_ORBIT_DIST = 1.8

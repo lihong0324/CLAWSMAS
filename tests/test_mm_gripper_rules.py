@@ -181,9 +181,17 @@ def test_sounds_are_synthesized(tmp_path):
 # ------------------------------------------------------------
 # 新手教學
 # ------------------------------------------------------------
-def _telem(above=None, ready=None, attached=None, tcp=(0.5, 0.0, 0.3), score=0):
-    return {"grab_above": above, "grab_ready": ready, "attached": attached, "tcp": list(tcp),
+def _telem(above=None, ready=None, attached=None, tcp=(0.5, 0.0, 0.3), score=0, yaw=180.0):
+    """yaw = 180：預設視角，「前」（遠離鏡頭）= 世界 -x"""
+    return {"grab_above": above, "grab_ready": ready, "attached": attached, "tcp": list(tcp), "yaw_deg": yaw,
             "game": {"score": score, "held": attached, "goal": [0.42, -0.28, 0.11]}}
+
+
+def _past_front_back(t, now=0.0, score=0):
+    """走完前後兩步：往前推（-x）9 cm、再往後拉回來"""
+    for x in (0.5, 0.5, 0.41, 0.5):
+        t.update(True, _telem(tcp=(x, 0.0, 0.3), score=score), now)
+    assert t.step == tut.GRAB_STEP
 
 
 OVER_BASKET = (0.42, -0.28, 0.32)
@@ -201,16 +209,19 @@ def _push_left(t, now, cam, sec=1.2):
 def test_tutorial_walks_through_all_steps():
     t, now = tut.Tutorial(), 0.0
     t.start(_telem())
-    seq = [(False, _telem()), (True, _telem()), (True, _telem(above="cube")), (True, _telem(ready="cube")),
+    seq = [(False, _telem()), (True, _telem()),
+           (True, _telem(tcp=(0.50, 0.0, 0.3))), (True, _telem(tcp=(0.41, 0.0, 0.3))),   # 往前推 9 cm
+           (True, _telem(tcp=(0.50, 0.0, 0.3))),                                          # 往後拉 9 cm
+           (True, _telem(above="cube")), (True, _telem(ready="cube")),
            (True, _telem(attached="cube")), (True, _telem(attached="cube", tcp=OVER_BASKET))]
-    for (clutch, telem), want in zip(seq, (0, 1, 2, 3, 4, 5)):
+    for (clutch, telem), want in zip(seq, (0, 1, 1, 2, 3, 4, 5, 6, 7)):
         assert not t.update(clutch, telem, now)
         assert t.step == want and t.view()["index"] == want + 1
         now += 0.1
-    assert t.step == 5 and t.view()["title"].startswith("手張開")
+    assert t.step == 7 and t.view()["title"].startswith("手張開")
     assert not t.update(True, _telem(tcp=OVER_BASKET), now)
     assert not t.update(True, _telem(tcp=OVER_BASKET, score=1), now + 0.6)         # 放進去得分 -> 接著教左手
-    assert t.step == tut.ARM_STEPS and t.view()["total"] == len(tut.STEPS) == 8
+    assert t.step == tut.ARM_STEPS and t.view()["total"] == len(tut.STEPS) == 10
     now += 0.6
     now, done = _push_left(t, now, (0.0, 0.0, False))                              # 右手放開、左手還沒比食指：不動
     assert not done and t.step == tut.ARM_STEPS and "食指" in t.view()["hint"]
@@ -227,34 +238,37 @@ def test_tutorial_walks_through_all_steps():
 def test_tutorial_falls_back_when_object_is_dropped():
     t = tut.Tutorial()
     t.start(_telem())
-    for telem in (_telem(), _telem(above="cube"), _telem(ready="cube"), _telem(attached="cube")):
+    _past_front_back(t)
+    for telem in (_telem(above="cube"), _telem(ready="cube"), _telem(attached="cube")):
         t.update(True, telem, 0.0)
-    assert t.step == 4
+    assert t.step == 6
     t.update(True, _telem(), 1.0)                                                  # 物體掉了
-    assert t.step == 4                                                             # 抖一下不算
+    assert t.step == 6                                                             # 抖一下不算
     t.update(True, _telem(), 1.0 + tut.LOST_SEC + 0.1)
-    assert t.step == 1                                                             # 退回「移到物體上方」
+    assert t.step == tut.GRAB_STEP                                                 # 退回「移到物體上方」
 
 
 def test_tutorial_pauses_when_hand_leaves_frame():
     t = tut.Tutorial()
     t.start(_telem())
-    for telem in (_telem(), _telem(above="cube"), _telem(ready="cube")):
+    _past_front_back(t)
+    for telem in (_telem(above="cube"), _telem(ready="cube")):
         t.update(True, telem, 0.0)
-    assert t.step == 3
+    assert t.step == 5
     t.update(False, _telem(), 5.0)                                                 # 手移出畫面
-    assert t.step == 3 and t.view()["title"] == "把右手放回右邊的圓圈"
+    assert t.step == 5 and t.view()["title"] == "把右手放回右邊的圓圈"
     t.update(True, _telem(attached="cube"), 6.0)                                   # 放回來：從這一步繼續
-    assert t.step == 4
+    assert t.step == 6
 
 
 def test_tutorial_quick_drop_still_completes():
     t = tut.Tutorial()
     t.start(_telem(score=3))
-    for telem in (_telem(score=3), _telem(above="cube", score=3), _telem(ready="cube", score=3),
-                  _telem(attached="cube", score=3)):
+    t.update(True, _telem(score=3), 0.0)
+    _past_front_back(t, score=3)
+    for telem in (_telem(above="cube", score=3), _telem(ready="cube", score=3), _telem(attached="cube", score=3)):
         t.update(True, telem, 0.0)
-    assert not t.update(True, _telem(score=4), 0.5)                                # 還在第 5 步就放進去了
+    assert not t.update(True, _telem(score=4), 0.5)                                # 還在「抬起來」那一步就放進去了
     assert t.step == tut.ARM_STEPS                                                 # -> 直接教左手
 
 
@@ -262,6 +276,7 @@ def test_tutorial_baseline_follows_game_reset():
     t = tut.Tutorial()
     t.start(_telem(score=2))                                                       # 開始時 Isaac 還是上一局的分數
     t.update(True, _telem(score=0), 0.0)                                           # 物體歸位、分數歸零
+    _past_front_back(t)
     for telem in (_telem(above="cube"), _telem(ready="cube"), _telem(attached="cube")):
         t.update(True, telem, 0.1)
     t.update(True, _telem(score=1), 0.2)                                           # 放進一個就換左手
@@ -271,10 +286,11 @@ def test_tutorial_baseline_follows_game_reset():
 def test_tutorial_started_before_isaac_connects_uses_first_score():
     t = tut.Tutorial()
     t.start(None)                                                                  # 啟動時 Isaac 還沒連上
-    for telem in (_telem(score=3), _telem(above="cube", score=3), _telem(ready="cube", score=3),
-                  _telem(attached="cube", score=3)):
+    assert not t.update(True, _telem(score=3), 0.0)
+    _past_front_back(t, score=3)
+    for telem in (_telem(above="cube", score=3), _telem(ready="cube", score=3), _telem(attached="cube", score=3)):
         assert not t.update(True, telem, 0.0)                                      # 上一場留下的 3 分不算完成
-    assert t.step == 4
+    assert t.step == tut.HOLD_STEP + 1
     t.update(True, _telem(score=4), 0.5)
     assert t.step == tut.ARM_STEPS
 
@@ -477,3 +493,27 @@ def test_still_time_counts_an_object_that_stays_put_even_if_physics_reports_spee
 
 def test_new_game_starts_with_no_still_timers():
     assert rules.new_game()["still"] == {}
+
+
+def test_tutorial_front_back_follows_view_and_ignores_wrong_way():
+    t = tut.Tutorial()
+    t.start(_telem(yaw=90.0))                    # 視角轉過：「前」= 世界 +y
+    t.update(True, _telem(yaw=90.0), 0.0)
+    assert t.step == tut.FWD_STEP and "往前推" in t.view()["title"]
+    t.update(True, _telem(tcp=(0.30, 0.0, 0.3), yaw=90.0), 0.1)                     # 往 -x 走 20 cm：不是「前」
+    assert t.step == tut.FWD_STEP
+    t.update(True, _telem(tcp=(0.30, -0.05, 0.3), yaw=90.0), 0.2)                   # 先往後一點
+    t.update(True, _telem(tcp=(0.30, 0.02, 0.3), yaw=90.0), 0.3)                    # 從最後面算才 7 cm
+    assert t.step == tut.FWD_STEP
+    t.update(True, _telem(tcp=(0.30, 0.04, 0.3), yaw=90.0), 0.4)                    # 9 cm
+    assert t.step == tut.BACK_STEP and "往後拉" in t.view()["title"]
+    t.update(True, _telem(tcp=(0.30, -0.05, 0.3), yaw=90.0), 0.5)
+    assert t.step == tut.GRAB_STEP
+
+
+def test_tutorial_front_back_waits_for_telemetry():
+    t = tut.Tutorial()
+    t.start(None)
+    t.update(True, None, 0.0)
+    t.update(True, None, 0.1)
+    assert t.step == tut.FWD_STEP                 # 沒有 Isaac 遙測：停在這一步

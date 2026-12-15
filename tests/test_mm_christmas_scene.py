@@ -127,8 +127,8 @@ def test_ribbons_inherit_live_object_motion_without_overriding_it(scene):
 def test_tree_stars_fit_default_game_camera_with_top_margin(scene):
     stage, table, goal, objects = scene
     theme.apply_christmas_scene(stage, table, goal, objects)
-    target = Gf.Vec3d(.54, 0, .39)                        # 桌面上方 27 cm，仰角 8°、距離 1.8 m
-    elevation = math.radians(8)
+    target = Gf.Vec3d(.54, 0, .39)                        # 桌面上方 27 cm，仰角 10°、距離 1.8 m
+    elevation = math.radians(10)
     eye = target + Gf.Vec3d(1.8 * math.cos(elevation), 0, 1.8 * math.sin(elevation))
     view = Gf.Matrix4d().SetLookAt(eye, target, Gf.Vec3d(0, 0, 1))
     half_width = 20.955 / (2 * 18.0)  # game camera aperture / focal length
