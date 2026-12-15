@@ -43,7 +43,11 @@ class ChineseFontTests(unittest.TestCase):
                  patch.object(font_config, "SYSTEM_FONT_PATHS", (str(system_font),), create=True):
                 args = font_config.chinese_font_args()
             self.assertIn(f"--/app/font/customFontPath={font}", args)
-            self.assertIn(f"--/app/font/customRegionFiles=[{regions}]", args)
+            self.assertIn(f"--/app/font/customRegionFiles=[{regions},{font_config.PROJECT_REGIONS}]", args)
+
+    def test_project_glyphs_include_check_mark(self):
+        # 計分區「方塊 ✓」：Big5 字元表沒有 ✓，靠專案的字元表補上
+        self.assertIn("✓", Path(font_config.PROJECT_REGIONS).read_text(encoding="utf-8"))
 
     def test_missing_fonts_do_not_pass_nonexistent_paths_to_kit(self):
         with tempfile.TemporaryDirectory() as directory:
