@@ -10,7 +10,8 @@
 #   from isaac_cjk_font import chinese_font_args
 #   simulation_app = SimulationApp({..., "extra_args": chinese_font_args()})
 #
-# 注意 Big5 字元表沒有 emoji，面板文字裡的 ⚠️ 之類還是會顯示成 ?。
+# 注意 Big5 字元表沒有 emoji 和 ✓ 這類符號：會再加上專案的字元表 python/data/isaac_cjk_chars.txt，
+# 字型裡沒有的字（例如 ⚠️）還是會顯示成 ?。
 # 沒有語言擴充時，使用系統 Noto CJK 與專案內附的 UTF-8 字元表。
 # ============================================================
 
@@ -31,6 +32,9 @@ def chinese_font_args():
         font = os.path.join(ext, "data", "fonts", "NotoSansTC-SemiBold.ttf")
         regions = sorted(glob.glob(os.path.join(ext, "data", "regions", "TC_Big5_UTF8*.txt")))
         if os.path.isfile(font) and regions:
+            # Big5 字元表沒有 ✓ 這類符號（字型裡有），專案的字元表也一起載入，面板才不會顯示成 ?
+            if os.path.isfile(PROJECT_REGIONS):
+                regions.append(PROJECT_REGIONS)
             return [
                 f"--/app/font/customFontPath={font}",
                 f"--/app/font/customRegionFiles=[{','.join(regions)}]",

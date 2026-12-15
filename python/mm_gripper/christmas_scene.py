@@ -33,7 +33,7 @@ TRAIN_PATH = VILLAGE_ROOT + "/Train"
 SCORE_ROOT = THEME_ROOT + "/ScoreBoard"   # 桌子正面的計分禮物盒：一個物體一個，放進籃子就亮
 SCORE_GLOW = 1.2              # 亮起來的禮物盒：自發光 = 物體顏色 × 這個倍數
 TRACK_RADIUS = 2.2            # 鐵軌圈（以桌面中心為圓心），低於 0.25 m，相機拉遠也不會撞到
-CAMERA_CLEAR_RADIUS = 4.6     # 相機（仰角 8°、最遠 4.5 m）繞到 4.46 m：比相機高的東西（房子、樹林）都放在這圈外面
+CAMERA_CLEAR_RADIUS = 4.6     # 相機（仰角 10°、最遠 4.5 m）繞到 4.46 m：比相機高的東西（房子、樹林）都放在這圈外面
 TRAIN_SPEED_DEG = 6.5         # 小火車一圈約 55 秒
 SKY_FILE = os.path.join(tempfile.gettempdir(), "mm_gripper_sky_v2.png")   # 改畫法時換版本號
 FLOOR_FILE = os.path.join(tempfile.gettempdir(), "mm_gripper_floor_v2.png")

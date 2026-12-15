@@ -2,6 +2,7 @@
 # 新手教學：一步一步帶著玩一次（純邏輯，不碰相機 / OpenCV，可離線測試）
 #
 # 每一步看手勢端的離合狀態和 Isaac 端的遙測判斷有沒有做到，做到了自動進下一步；
+# 一開始先練前後（手往前推 = 夾爪往裡面走、離自己越遠），玩家最常把前後搞反；
 # 做到一半失敗（物體掉了、夾爪移開了）就退回前面的步驟重來。右手夾進籃子之後，再教左手比食指轉視角 / 放大縮小。
 # 每次啟動都先教學（手部校正之後），
 # 按畫面上的「跳過教學」或 T 跳過；完成 / 跳過之後按空白鍵才開始遊戲。不在教學時按 T = 重新看一次。
@@ -11,6 +12,8 @@ import numpy as np
 
 STEPS = (
     ("把右手放到右邊的圓圈裡", "手臂會開始跟著你的手移動"),
+    ("右手往前推（往螢幕的方向）", "夾爪會往裡面走，離你越來越遠"),
+    ("右手往後拉（往自己身上）", "夾爪會往外走，回到靠近你的這一邊"),
     ("移動手臂，讓夾爪到物體正上方", "手往左右、上下、前後移動試試看"),
     ("手往下，讓夾爪套住物體", "桌上的圓圈變綠色、物體出現綠框 = 套好了"),
     ("握拳，把物體夾起來", "物體變成橘色框 = 夾住了"),
@@ -19,7 +22,12 @@ STEPS = (
     ("左手只伸食指，往左右移動", "畫面會轉；食指回到剛比出來的位置就停"),
     ("左手食指往上、往下移動", "往上 = 拉近、往下 = 拉遠"),
 )
-ARM_STEPS = 6           # 前 6 步是右手（夾起來放進籃子），後面是左手（視角）
+FWD_STEP = 1            # 往前推
+BACK_STEP = 2           # 往後拉
+GRAB_STEP = 3           # 移到物體上方（夾起來的第一步；物體掉了退回這裡）
+HOLD_STEP = 5           # 握拳夾起來
+ARM_STEPS = 8           # 前 8 步是右手（前後 + 夾起來放進籃子），後面是左手（視角）
+FB_DIST = 0.08          # 前後步驟：夾爪往前 / 往後走這麼遠 (m) 才算做到
 DONE_SEC = 3.0          # 完成畫面顯示多久
 LOST_SEC = 0.8          # 條件不見超過這麼久才退回前面的步驟（短暫抖一下不算）
 DROP_WAIT_SEC = 3.0     # 張開手之後等多久還沒得分 = 沒放進去
@@ -39,12 +47,14 @@ class Tutorial:
         self._too_far = False
         self._pointing = False
         self._cam_t = 0.0        # 左手步驟：這一步累積轉 / 縮放了多久
+        self._fb = None          # 前後步驟：這一步走到最後面 / 最前面的位置（沿「前」方向，m）
         self._t_prev = None
 
     def start(self, telem=None):
         self.active, self.step, self.done_t = True, 0, None
         self._lost_t = self._drop_t = self._t_prev = None
         self._cam_t = 0.0
+        self._fb = None
         self._score0 = _score(telem) if telem else None     # 還沒連上 Isaac：收到第一份遙測再記
 
     def stop(self):
@@ -67,7 +77,7 @@ class Tutorial:
             self._score0 = _score(t)
         if self.step >= ARM_STEPS:
             return self._update_left(cam, dt, now)
-        if self.step >= 3 and self._score0 is not None and _score(t) > self._score0:       # 動作比較快、一口氣放進去了也算
+        if self.step >= HOLD_STEP and self._score0 is not None and _score(t) > self._score0:       # 動作比較快、一口氣放進去了也算
             self.step, self._cam_t, self._lost_t = ARM_STEPS, 0.0, None                  # 接著教左手
             return False
         if self.step > 0 and not clutch:                     # 手暫時離開畫面：停在這一步，放回圓圈就繼續
@@ -78,22 +88,38 @@ class Tutorial:
         step = self.step
         if step == 0:
             self._advance(clutch)
-        elif step == 1:
+        elif step in (FWD_STEP, BACK_STEP):
+            self._advance(self._front_back(t, forward=step == FWD_STEP))
+        elif step == GRAB_STEP:
             self._advance(above or ready or held)
-        elif step == 2:
-            self._advance(ready or held) or self._fallback(above, now, 1)
-        elif step == 3:
-            self._advance(held) or self._fallback(ready or above, now, 1)
-        elif step == 4:
-            self._advance(held and _over_basket(t)) or self._fallback(held, now, 1)
-        elif step == 5:
+        elif step == GRAB_STEP + 1:
+            self._advance(ready or held) or self._fallback(above, now, GRAB_STEP)
+        elif step == HOLD_STEP:
+            self._advance(held) or self._fallback(ready or above, now, GRAB_STEP)
+        elif step == HOLD_STEP + 1:
+            self._advance(held and _over_basket(t)) or self._fallback(held, now, GRAB_STEP)
+        elif step == ARM_STEPS - 1:
             if held or _over_basket(t):
                 self._drop_t = None
             elif self._drop_t is None:
                 self._drop_t = now
             elif now - self._drop_t > DROP_WAIT_SEC:
-                self.step, self._drop_t = 1, None           # 沒放進籃子：重新夾一次
+                self.step, self._drop_t = GRAB_STEP, None   # 沒放進籃子：重新夾一次
         return False
+
+    def _front_back(self, telem, forward):
+        """前後步驟：夾爪沿「前」方向（遙測 yaw_deg，跟著視角轉）從這一步最後面（往前推）/ 最前面（往後拉）
+        的位置走了 FB_DIST 就算做到。先往反方向走也可以，從走到最遠的那一點重新算"""
+        along = _along_forward(telem)
+        if along is None:
+            return False
+        if self._fb is None:
+            self._fb = along
+        self._fb = min(self._fb, along) if forward else max(self._fb, along)
+        if (along - self._fb if forward else self._fb - along) < FB_DIST:
+            return False
+        self._fb = along if forward else None        # 往後拉從推到最前面的這一點開始算
+        return True
 
     def _update_left(self, cam, dt, now):
         """左手步驟：比食指往左右（環繞）/ 上下（縮放）推，累積 CAM_SEC 秒就過"""
@@ -149,6 +175,15 @@ class Tutorial:
 
 def _score(telem):
     return int(((telem or {}).get("game") or {}).get("score") or 0)
+
+
+def _along_forward(telem):
+    """夾爪（TCP）沿「前」方向（遠離鏡頭）的位置 (m)；遙測沒有 tcp / yaw_deg 時 None"""
+    tcp, yaw = telem.get("tcp"), telem.get("yaw_deg")
+    if tcp is None or yaw is None:
+        return None
+    a = np.radians(float(yaw))
+    return float(tcp[0] * np.cos(a) + tcp[1] * np.sin(a))
 
 
 def _over_basket(telem):
