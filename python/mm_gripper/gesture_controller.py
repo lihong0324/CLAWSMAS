@@ -673,6 +673,8 @@ def main():
                           f"{r.get('score', 0)} / {r.get('total', 0)}，用了 {r.get('time_used', 0):.1f} 秒")
             for cue in cues.update(telem):
                 sound.play(cue)
+                if use_pad and pad_reader is not None:
+                    pad_reader.rumble(cue)          # 夾到禮物：手把震一下
             sound.music(stage != "result")         # 校正、教學、等開始、一局中都有背景音樂；結果畫面只放結束音效
 
             if new_frame:

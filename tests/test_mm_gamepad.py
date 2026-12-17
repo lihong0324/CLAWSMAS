@@ -134,3 +134,21 @@ def test_create_button_is_the_switch_key():
 def test_ps_button_opens_the_survey():
     _, keys = gp.PadControl().update(state(buttons={"ps"}), 0.02)
     assert keys == ["s"]
+
+
+def test_rumble_only_on_grab_and_only_with_a_pad():
+    calls = []
+
+    class FakePad:
+        def rumble(self, low, high, ms):
+            calls.append((low, high, ms))
+            return True
+
+    reader = gp.PadReader.__new__(gp.PadReader)          # 不開 pygame
+    reader.pad = None
+    assert reader.rumble("grab") is False                # 沒接手把
+    reader.pad = FakePad()
+    assert reader.rumble("tick") is False and calls == []
+    assert reader.rumble("score") is True and calls == [gp.RUMBLE["score"]]
+    calls.clear()
+    assert reader.rumble("grab") is True and calls == [gp.RUMBLE["grab"]]
