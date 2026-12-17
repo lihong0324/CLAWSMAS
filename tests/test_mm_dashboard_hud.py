@@ -78,7 +78,7 @@ def test_shortcut_clicks_and_pro_panel_actions(scene):
     hud, mapper, out = scene
     frame = np.zeros((480, 640, 3), np.uint8)
     hud.draw(frame, mapper, out, {"isaac_ok": True})
-    expected = {( "key", key) for key in ("h", "b", "r", "o", " ", "j", "p", "q")}
+    expected = {( "key", key) for key in "hbro jscgktvmf-=pq"}
     assert {button[-1] for button in hud.buttons} == expected
     for x0, y0, x1, y1, action in hud.buttons:
         assert hud.hit((x0 + x1) // 2, (y0 + y1) // 2) == action

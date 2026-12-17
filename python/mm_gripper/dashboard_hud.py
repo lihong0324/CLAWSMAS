@@ -247,16 +247,24 @@ class DashboardHud(Hud):
         stage = info.get("stage")
         space_label = {"ready": "開始遊戲", "result": "下一位玩家"}.get(
             stage, "繼續遊玩" if info.get("paused") else "暫停")
-        shortcuts = (("H", "回原位", "h"), ("B", "雙手回預設位置", "b"), ("R", "重新開始", "r"), ("O", "張開夾爪", "o"),
-                     ("空白鍵", space_label, " "),
+        shortcuts = (("H", "回原位", "h"), ("B", "雙手回預設", "b"),
+                     ("R", "重新開始", "r"), ("O", "張開夾爪", "o"),
+                     ("空白", space_label, " "),
                      ("J", "換回手勢" if self.hide_home_zones else "換成手把", "j"),   # hide_home_zones = 手把模式
+                     ("S", "問卷", "s"), ("C", "視角回預設", "c"),
+                     ("G", "鎖住夾爪", "g"), ("K", "校正手部", "k"),
+                     ("T", "教學", "t"), ("V", "錄影", "v"),
+                     ("M", "鏡像", "m"), ("F", "全螢幕", "f"),
+                     ("−", "手臂變慢", "-"), ("＋", "手臂變快", "="),
                      ("P", "專業模式", "p"), ("Q", "離開", "q"))
+        col_w = (right - x + 16) // 2
         for i, (key_label, label, key) in enumerate(shortcuts):
-            y = 602 + i * 56
-            cv2.rectangle(img, (x, y), (x + 108, y + 42), INK, 2)
-            self.text.put(img, key_label, (x + 54, y + 21), 20, anchor="cm", weight="regular")
-            self.text.put(img, label, (x + 126, y + 21), 24, anchor="lm")
-            self.buttons.append((x, y, right, y + 42, ("key", key)))
+            x0, y = x + (i % 2) * col_w, 588 + (i // 2) * 52
+            cv2.rectangle(img, (x0, y), (x0 + 54, y + 40), INK, 2)
+            self.text.put(img, key_label, (x0 + 27, y + 20), 17 if len(key_label) > 1 else 20,
+                          anchor="cm", weight="regular")
+            self.text.put(img, label, (x0 + 64, y + 20), 19, anchor="lm")
+            self.buttons.append((x0, y, x0 + col_w - 16, y + 40, ("key", key)))
 
     def _flat_button(self, img, rect, label, action, enabled=True, size=20):
         x0, y0, x1, y1 = rect
