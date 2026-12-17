@@ -144,6 +144,7 @@ class Tracker:
     def close(self): pass
 
 class Pad:
+    def rumble(self, cue): return False
     name = "Fake Pad"
     def __init__(self): pass
     def read(self):
@@ -239,6 +240,7 @@ class Tracker:
     def close(self): pass
 
 class Pad:
+    def rumble(self, cue): return False
     name = "Fake Pad"
     def __init__(self): pass
     def read(self):
@@ -325,6 +327,7 @@ class Tracker:
 
 BUTTONS = ["cross", "circle", "options", "create", "triangle", "square"]
 class Pad:
+    def rumble(self, cue): return False
     def __init__(self): self.name = "Fake Pad"
     def read(self):
         r = rng.random()

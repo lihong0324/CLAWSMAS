@@ -11,6 +11,7 @@
 #   □                 視角回預設（同 C）
 #   CREATE            手勢 <-> 手把 切換（同 J；用相機玩的時候，遊戲中隨時可以換）
 #   PS 鍵             顯示 / 關閉問卷 QR code（同 S）
+#   夾到禮物、得分時手把震動（RUMBLE；只在用手把玩的時候）
 #
 # 送給 Isaac 的指令跟手勢的「搖桿模式」一模一樣（clutch + vel + grip + grasp），Isaac 端不用改。
 # 讀手把用 pygame 的 SDL GameController：Windows / Linux 的 PS5、PS4、Xbox 手把按鍵位置都一樣
@@ -29,6 +30,9 @@ STICK_DEADZONE = 0.15       # 搖桿放開時不會剛好是 0：這個範圍內
 TRIGGER_DEADZONE = 0.08
 STICK_EXPO = 1.6            # 輕推走得慢、推到底才全速：小動作比較好對準
 GRIP_CLOSED = {j: (1.0, 0.5) for j in JAWS}     # 同手勢 simple 模式的「握拳」（根部彎到底、末節一半）
+# 震動：音效 cue -> (左邊低頻馬達, 右邊高頻馬達, 毫秒)，馬達 0~1（cue 見 sound_fx.GameCues）
+RUMBLE = {"grab": (0.35, 0.85, 160),     # 夾到：清脆的「喀」
+          "score": (0.9, 0.5, 450)}      # 得分：比較重、比較長的「咚」
 RECONNECT_SEC = 1.0         # 沒接手把時每秒找一次
 
 # 手把按鍵 -> 鍵盤按鍵（交給 gesture_controller 原本的按鍵處理）
@@ -169,6 +173,17 @@ class PadReader:
                         rx=axis(pg.CONTROLLER_AXIS_RIGHTX), ry=axis(pg.CONTROLLER_AXIS_RIGHTY),
                         l2=axis(pg.CONTROLLER_AXIS_TRIGGERLEFT), r2=axis(pg.CONTROLLER_AXIS_TRIGGERRIGHT),
                         buttons=frozenset(n for n, b in self._buttons.items() if p.get_button(b)))
+
+    def rumble(self, cue):
+        """依 RUMBLE 震動一下；沒接手把 / 這個 cue 不震 / 手把不能震動都不做事，回傳有沒有震"""
+        effect = RUMBLE.get(cue)
+        if self.pad is None or effect is None:
+            return False
+        low, high, ms = effect
+        try:
+            return bool(self.pad.rumble(low, high, ms))
+        except Exception:
+            return False
 
     def close(self):
         try:

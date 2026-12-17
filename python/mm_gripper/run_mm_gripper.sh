@@ -45,7 +45,9 @@ fi
 env -u CONDA_PREFIX -u CONDA_DEFAULT_ENV -u CONDA_SHLVL -u PYTHONPATH -u PYTHONHOME \
     nice -n "${ISAAC_NICE:-5}" "$ISAAC_SIM_DIR/python.sh" "$HERE/launch_mm_gripper.py" ${ISAAC_ARGS:-} &
 ISAAC_PID=$!
-trap 'kill $ISAAC_PID 2>/dev/null || true' EXIT
+# $ISAAC_PID 是 python.sh（bash），真正的 Isaac 是它底下的 python3：只 kill 外殼的話 Isaac 會留在背景，
+# 下次再開就有兩個 Isaac 搶顯卡。先收掉子程序（Isaac 收到 SIGTERM 約 1 秒就結束），再收外殼
+trap 'pkill -TERM -P $ISAAC_PID 2>/dev/null; kill $ISAAC_PID 2>/dev/null || true' EXIT
 
 echo "Isaac Sim 啟動中（PID $ISAAC_PID），手勢端會一直等到 Isaac 端回應..."
 cd "$HERE"

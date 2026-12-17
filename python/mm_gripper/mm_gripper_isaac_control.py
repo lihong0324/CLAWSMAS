@@ -33,7 +33,7 @@ import omni.physx
 import omni.timeline
 import omni.ui as ui
 import omni.usd
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, Vt
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, Vt
 
 from isaacsim.core.prims import SingleRigidPrim
 
@@ -278,6 +278,11 @@ MY_GAME_CAMERA_FOCAL = 18.0
 # 每張 65 ms ≈ 15 fps，操作起來一頓一頓的；0.75 倍 40 ms ≈ 25 fps、0.6 倍 28 ms ≈ 36 fps、0.5 倍 24 ms）。
 # 物理 + Python 每步才 4 ms。0.6 / 0.75 倍實際玩起來太模糊，用 0.8 倍
 MY_RENDER_SCALE = 0.8
+# 相機補光（headlight）：掛在遊戲相機底下、跟著鏡頭轉的平行光，只照手臂（light linking）。
+#   後面那支爪（預設視角是 B 爪）朝鏡頭的是內側面，被夾爪本體擋住主光，只剩間接光；
+#   即時路徑追蹤的間接光每一幀雜訊不同 -> 那支爪看起來灰灰的、一直閃。補一點直接光就穩了。
+#   光從鏡頭方向打過去，影子都落在物體正後面，看不到；不照場景其他東西，聖誕場景的光不變。0 = 關掉
+MY_HEADLIGHT_INTENSITY = 500.0
 MY_USE_GAME_CAMERA = True
 
 # ------------------------------------------------------------
@@ -752,6 +757,15 @@ def _my_build_game_camera():
         xf = UsdGeom.Xformable(cam.GetPrim())
         xf.ClearXformOpOrder()
         my_cam["op"] = xf.AddTransformOp(opSuffix="myOrbit")
+        if MY_HEADLIGHT_INTENSITY > 0:
+            light = UsdLux.DistantLight.Define(_my_stage, f"{MY_GAME_CAMERA_PATH}/headlight")   # 朝相機的 -Z = 鏡頭方向
+            light.CreateIntensityAttr(float(MY_HEADLIGHT_INTENSITY))
+            light.CreateAngleAttr(2.0)
+            light.CreateColorAttr(Gf.Vec3f(1.0, 0.97, 0.93))
+            UsdLux.ShadowAPI.Apply(light.GetPrim()).CreateShadowEnableAttr(False)
+            link = UsdLux.LightAPI(light.GetPrim()).GetLightLinkCollectionAPI()
+            link.CreateIncludeRootAttr(False)
+            link.CreateIncludesRel().SetTargets([Sdf.Path(_my_robot_root)])
     _my_apply_camera()
     if MY_USE_GAME_CAMERA:
         try:
