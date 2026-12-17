@@ -19,6 +19,7 @@
 #           G 鎖住 / 解鎖夾爪（搬運時手指亂動也不會鬆開）   K 校正手（張開 -> 握拳）
 #           - / = 手臂倍率 ×0.8 / ×1.25（敏感度）   V 開始 / 停止錄影   M 切換鏡像   Q / Esc 離開
 #           J 手勢 <-> PS5 手把（遊戲中隨時切換，手把的 CREATE 鍵也可以；見 gamepad.py）
+#           S 顯示 / 關閉問卷 QR code（手把的 PS 鍵也可以；見 survey.py）
 # ============================================================
 
 import argparse
@@ -41,6 +42,7 @@ from display_layout import fit_aspect, parse_geometry
 from gesture_logic import (CALIB_PATH, LEFT_CAMERA, LEFT_CLUTCH, Calibration, CalibrationSession, ControlOutput,
                            GestureMapper, MapperConfig, VerticalStuckMonitor)
 from tuning import MODE_PRO, PAGES, Tuning, dance_view
+from survey import SURVEY_DELAY_SEC, SURVEY_KEY, SurveyOverlay
 from tutorial import Tutorial
 
 WINDOW = "CLAWSMAS"      # 視窗標題會加上實際用的後端，例如「CLAWSMAS - MediaPipe」
@@ -341,6 +343,8 @@ def main():
         from hud import Hud
     hud = Hud(cfg, font_path=args.font)
     mapper = GestureMapper(cfg, calibration)
+    survey = SurveyOverlay()
+    survey_due = None           # 遊戲結束後自動顯示問卷的時間（monotonic）
 
     clicks = []                 # 滑鼠點到的 HUD 按鈕（下一圈處理）
 
@@ -433,8 +437,10 @@ def main():
 
     def start_game():
         """物體放回原位、分數歸零，開始一局（教學時的分數不算）"""
-        nonlocal stage, paused, result, round_seen, round_t
+        nonlocal stage, paused, result, round_seen, round_t, survey_due
         stage, paused, result = "play", False, None
+        survey.hide()
+        survey_due = None
         round_seen, round_t = False, time.monotonic()
         link.fire(proto.EVENT_START_GAME)
         print("[遊戲] 開始一局")
@@ -465,8 +471,10 @@ def main():
 
     def next_player():
         """結果畫面按「重新開始」：換下一位玩家，從校正重新走一次"""
-        nonlocal result
+        nonlocal result, survey_due
         result = None
+        survey.hide()
+        survey_due = None
         mapper.reset_clutch()
         print("[遊戲] 換下一位玩家")
         first_stage()
@@ -555,7 +563,7 @@ def main():
                     if use_pad:                     # 手把模式：指令全部來自手把（mapper 只給 HUD 用）
                         out = pad_out
                     else:                           # 手勢模式：手把只認「切換」鍵
-                        pad_keys = [k for k in pad_keys if k == TOGGLE_KEY]
+                        pad_keys = [k for k in pad_keys if k in (TOGGLE_KEY, SURVEY_KEY)]
                     click_keys.extend(ord(k) for k in pad_keys)
                 if calib is not None:
                     calib.update(mapper.right_hand, now, calib_in_zone(w, h))
@@ -646,6 +654,10 @@ def main():
                     click_keys.append(ord(" "))             # 在 Isaac 視窗按的空白鍵：當成在這裡按
                     print("[按鍵] Isaac 視窗按了空白鍵")
                 isaac_space = space
+            if survey_due is not None and now >= survey_due:
+                survey_due = None
+                if stage == "result" and survey.show():
+                    print("[問卷] 遊戲結束，自動顯示 QR code")
             if stage == "play":
                 if game.get("state") == "playing":
                     round_seen = True
@@ -654,6 +666,7 @@ def main():
                     link.fire(proto.EVENT_START_GAME)
                 if round_seen and game.get("state") == "finished":
                     stage, result = "result", game.get("result")
+                    survey_due = now + SURVEY_DELAY_SEC
                     mapper.reset_clutch()
                     r = result or {}
                     print(f"[遊戲] 結束（{'全部放進籃子' if r.get('reason') == 'all' else '時間到'}）："
@@ -707,7 +720,7 @@ def main():
                     "dance_rows": tuning.rows(cfg, link.telem if link.connected else None, default_cfg, page="dance")
                     if tuning.mode == MODE_PRO else None,
                 }
-                shown = hud.draw(frame.copy(), mapper, out, info)
+                shown = survey.draw(hud.draw(frame.copy(), mapper, out, info), hud.text)
                 if shown.shape != shown_shape:              # 第一幀 / 切換模式：視窗照圖的比例調整
                     shown_shape = shown.shape               # （640x480 是 4:3，不要被拉成 16:9）
                     if not fullscreen:
@@ -771,6 +784,13 @@ def main():
                 print("[夾爪] 張開")
             elif key == ord("j"):
                 switch_control()
+            elif key == ord(SURVEY_KEY):
+                survey_due = None                   # 自己按過了：不要再自動跳出來
+                shown_now = survey.toggle()
+                if shown_now is None:
+                    notice, notice_until = "讀不到問卷海報（路徑見終端機）", now + 3.0
+                else:
+                    print(f"[問卷] {'顯示' if shown_now else '關閉'} QR code")
             elif key == ord("g"):
                 locked = mapper.toggle_grip_lock()
                 print(f"[夾爪] {'鎖定（手指動作不影響夾爪）' if locked else '解鎖，跟著手指'}")

@@ -89,6 +89,7 @@ python -m pytest tests -q                          # 全部通過 = 環境正常
   | 左搖桿 | 視角：左右 = 環繞、上下 = 放大縮小 |
   | OPTIONS | 同空白鍵：開始 / 換下一位 / 暫停 |
   | △ / □ | 手臂回原位 / 視角回預設 |
+  | PS 鍵 | 顯示 / 關閉問卷 QR code（同鍵盤 S） |
 
   PS4、Xbox 手把也可以（按鍵位置一樣）。需要 `pygame`（已在 requirements.txt）。
 

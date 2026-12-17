@@ -129,3 +129,8 @@ def test_switching_to_the_pad_keeps_a_held_gift_and_re_anchors():
 def test_create_button_is_the_switch_key():
     _, keys = gp.PadControl().update(state(buttons={"create"}), 0.02)
     assert keys == [gp.TOGGLE_KEY] == ["j"]
+
+
+def test_ps_button_opens_the_survey():
+    _, keys = gp.PadControl().update(state(buttons={"ps"}), 0.02)
+    assert keys == ["s"]

@@ -10,6 +10,7 @@
 #   △                 手臂回原位（同 H）
 #   □                 視角回預設（同 C）
 #   CREATE            手勢 <-> 手把 切換（同 J；用相機玩的時候，遊戲中隨時可以換）
+#   PS 鍵             顯示 / 關閉問卷 QR code（同 S）
 #
 # 送給 Isaac 的指令跟手勢的「搖桿模式」一模一樣（clutch + vel + grip + grasp），Isaac 端不用改。
 # 讀手把用 pygame 的 SDL GameController：Windows / Linux 的 PS5、PS4、Xbox 手把按鍵位置都一樣
@@ -31,7 +32,7 @@ GRIP_CLOSED = {j: (1.0, 0.5) for j in JAWS}     # 同手勢 simple 模式的「�
 RECONNECT_SEC = 1.0         # 沒接手把時每秒找一次
 
 # 手把按鍵 -> 鍵盤按鍵（交給 gesture_controller 原本的按鍵處理）
-BUTTON_KEYS = {"options": " ", "triangle": "h", "square": "c", "create": "j"}
+BUTTON_KEYS = {"options": " ", "triangle": "h", "square": "c", "create": "j", "ps": "s"}
 TOGGLE_KEY = "j"            # 手勢 <-> 手把 切換
 GRASP_CLOSED = 0.35         # 同 Isaac 端 MY_ASSIST_CLOSE：手勢握到這麼緊 = 夾著（換成手把時維持夾著）
 
@@ -112,7 +113,7 @@ class PadControl:
 _BUTTON_NAMES = {           # SDL GameController 的按鍵 -> PS5 名稱
     "CONTROLLER_BUTTON_A": "cross", "CONTROLLER_BUTTON_B": "circle",
     "CONTROLLER_BUTTON_X": "square", "CONTROLLER_BUTTON_Y": "triangle",
-    "CONTROLLER_BUTTON_START": "options", "CONTROLLER_BUTTON_BACK": "create",
+    "CONTROLLER_BUTTON_START": "options", "CONTROLLER_BUTTON_BACK": "create", "CONTROLLER_BUTTON_GUIDE": "ps",
     "CONTROLLER_BUTTON_LEFTSHOULDER": "l1", "CONTROLLER_BUTTON_RIGHTSHOULDER": "r1",
 }
 
@@ -184,6 +185,7 @@ LEGEND = (
     ("左搖桿", "視角 環繞 / 放大縮小"),
     ("OPTIONS", "開始 / 下一位 / 暫停"),
     ("△ / □", "手臂回原位 / 視角回預設"),
+    ("PS / S", "問卷 QR code"),
     ("CREATE / J", "換回手勢"),
 )
 
