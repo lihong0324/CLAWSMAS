@@ -706,16 +706,18 @@ class Hud:
     def _draw_bottom_bar(self, img, info, w, h, s, pro=True):
         y = h - int(18 * s)
         if pro:
-            hint = "空白鍵 暫停　H 回原位　B 雙手回預設　C 視角　R 重來　O 張開　G 鎖夾爪　K 校正　V 錄影　T 教學　J 手把　P 模式　Q 離開"
+            hint = ("空白鍵 暫停　H 回原位　B 雙手回預設　C 視角　R 重來　O 張開　G 鎖夾爪　K 校正　V 錄影　T 教學　"
+                    "J 手把　S 問卷　M 鏡像　F 全螢幕　−/＋ 倍率　P 模式　Q 離開")
         else:
-            hint = "H 回原位　B 雙手回預設　R 重來　O 張開夾爪　T 教學　空白鍵 暫停　J 手把　P 專業模式　Q 離開"
+            hint = "H 回原位　B 雙手回預設　R 重來　O 張開夾爪　T 教學　空白鍵 暫停　J 手把　S 問卷　P 專業模式　Q 離開"
         self.text.put(img, hint, (int(16 * s), y), 14 * s, IVORY, "lm")
         telem = info.get("telem")
         if telem and pro:
             tcp = telem.get("tcp", [0, 0, 0])
             edge = any(telem.get("limit", [False] * 3))
             txt = ("到達邊界  " if edge else "末端 ") + f"{tcp[0]:.2f}, {tcp[1]:.2f}, {tcp[2]:.2f} m"
-            self.text.put(img, txt, (w - int(16 * s), y), 14 * s, CLAY if edge else STONE, "rm")
+            self.text.put(img, txt, (w - int(16 * s), y - int(22 * s)), 14 * s,   # 快捷鍵那行很長：放在上面一行
+                          CLAY if edge else STONE, "rm")
 
     # ---- 小地圖 ---------------------------------------------------------
     def _minimap_rect(self, w, h, s):
